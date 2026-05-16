@@ -60,7 +60,7 @@ bash ubuntu-y2k.sh
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
-| 🔧 Utilities | Timeshift, Solaar, Dreamchess, lm-sensors, InputLeap |
+| 🔧 Utilities | Timeshift, Solaar, Dreamchess, lm-sensors, Deskflow |
 | 🔒 VPN | NordVPN (official installer) |
 | 📄 Office | FreeOffice 2024 (replaces LibreOffice) |
 
