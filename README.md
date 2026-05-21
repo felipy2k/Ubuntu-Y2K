@@ -46,7 +46,6 @@ bash ubuntu-y2k.sh
 ### 🌐 Repositories
 - Enables `universe` and `multiverse` components
 - **Google Chrome** official repo (native `.deb`)
-- **Brave Browser** official repo (native `.deb`)
 - **Mozilla Team PPA** — native Firefox `.deb` (replaces Ubuntu's snap shim)
 
 ---
@@ -55,7 +54,7 @@ bash ubuntu-y2k.sh
 
 | Category | Apps |
 |----------|------|
-| 🌐 Browsers | Google Chrome, Brave, Firefox (native .deb), Tor Browser |
+| 🌐 Browsers | Google Chrome, Firefox (native .deb), Tor Browser |
 | 🎬 Multimedia | VLC, Audacity, Darktable, HandBrake, EasyEffects, OBS Studio |
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam |
@@ -92,6 +91,7 @@ Installed via `gnome-extensions-cli`:
 | Extension | Description |
 |-----------|-------------|
 | AppIndicator Support | System tray icon support |
+| Blur my Shell | Blur effect on GNOME Shell panels and overview |
 | Caffeine | Prevent automatic suspend |
 | Clipboard Indicator | Clipboard history manager |
 | GSConnect | KDE Connect integration for GNOME |
@@ -162,8 +162,3 @@ The script only removes `snap-store` if `gnome-software` is already installed, s
 **Reboot required**  
 Always reboot after running the script to activate all drivers, extensions, and settings.
 
----
-
-## 📄 License
-
-MIT
