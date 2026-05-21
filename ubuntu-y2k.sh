@@ -168,15 +168,6 @@ add_repos() {
       | sudo tee /etc/apt/sources.list.d/google-chrome.list > /dev/null
   fi
 
-  step "Brave Browser"
-  if [[ ! -f /etc/apt/keyrings/brave-browser-archive-keyring.gpg ]]; then
-    try sudo curl -fsSLo /etc/apt/keyrings/brave-browser-archive-keyring.gpg \
-      https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
-    try sudo chmod a+r /etc/apt/keyrings/brave-browser-archive-keyring.gpg
-    echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" \
-      | sudo tee /etc/apt/sources.list.d/brave-browser-release.list > /dev/null
-  fi
-
   step "Mozilla Team PPA (native Firefox .deb instead of snap shim)"
   # The 'firefox' package in main is a transitional shim that pulls the snap.
   # The Mozilla Team PPA ships the real .deb. Priority 1001 is mandatory:
@@ -276,12 +267,12 @@ install_apt_packages() {
   # later), but we install gnome-software in [GNOME apps] below, which does.
   try "${APT_INSTALL[@]}" flatpak gnome-software-plugin-flatpak
 
-  step "Browsers (Chrome, Brave, Tor)"
+  step "Browsers (Chrome, Tor)"
   # Firefox is split into its own step below — installing it via apt requires
   # --allow-downgrades to swap the snap shim, and a single failure here would
-  # otherwise abort the whole transaction and take Chrome/Brave down with it.
+  # otherwise abort the whole transaction and take Chrome down with it.
   try "${APT_INSTALL[@]}" \
-    google-chrome-stable brave-browser torbrowser-launcher
+    google-chrome-stable torbrowser-launcher
 
   step "Firefox (.deb from Mozilla Team PPA)"
   # The PPA pin (priority 1001, set in add_repos) selects this version.
@@ -563,6 +554,7 @@ install_gnome_extensions() {
   # to behave as a centered floating dock at the bottom.
   EXTENSIONS=(
     appindicatorsupport@rgcjonas.gmail.com    # AppIndicator (system tray support)
+    blur-my-shell@aunetx                      # Blur my Shell
     caffeine@patapon.info                     # Caffeine (prevent suspend)
     clipboard-indicator@tudmotu.com           # Clipboard Indicator (clipboard manager)
     gsconnect@andyholmes.github.io            # GSConnect (KDE Connect for GNOME)
@@ -856,7 +848,7 @@ verify_final() {
   echo
   echo -e "${BOLD}── APT packages that should exist ──${NC}"
   dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -E \
-    "^google-chrome-stable$|^brave-browser$|^firefox$|^vlc$|^audacity$|^darktable$|^handbrake$|^inkscape$|^easyeffects$|^gimp$|^blender$|^steam|^dreamchess$|^nordvpn$|^obs-studio$|^gnome-software$|^papirus-icon-theme$|^softmaker-freeoffice|^solaar$|^timeshift$|^deja-dup$" \
+    "^google-chrome-stable$|^firefox$|^vlc$|^audacity$|^darktable$|^handbrake$|^inkscape$|^easyeffects$|^gimp$|^blender$|^steam|^dreamchess$|^nordvpn$|^obs-studio$|^gnome-software$|^papirus-icon-theme$|^softmaker-freeoffice|^solaar$|^timeshift$|^deja-dup$" \
     || warning "Some APT packages may not be installed."
 
   echo
