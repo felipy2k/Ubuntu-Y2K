@@ -95,7 +95,6 @@ Installed via `gnome-extensions-cli`:
 | Bring Out Submenu Of Power Off Button | Expands the power menu with individual options |
 | Caffeine | Prevent automatic suspend |
 | Clipboard Indicator | Clipboard history manager |
-| Dash to Dock | Customisable dock |
 | Edit Desktop Files | Edit .desktop files directly from the app grid |
 | GSConnect | KDE Connect integration for GNOME |
 | Just Perfection | Fine-tune GNOME Shell UI elements |
