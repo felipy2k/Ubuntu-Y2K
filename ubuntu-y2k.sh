@@ -369,21 +369,23 @@ install_apt_packages() {
 install_freeoffice() {
   info "[FREEOFFICE] Installing FreeOffice 2024"
 
-  # Check connectivity before attempting curl | bash
-  if ! curl -fsSL --max-time 5 -o /dev/null https://softmaker.net/down/install-softmaker-freeoffice-2024.sh 2>/dev/null; then
-    warning "Cannot reach softmaker.net — skipping FreeOffice installation."
-    warning "Run option [4] later when connected, or install manually:"
-    echo "  curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | sudo bash"
+  if dpkg -s softmaker-freeoffice-2024 &>/dev/null; then
+    ok "FreeOffice already installed (skipping)."
     return
   fi
 
-  step "Downloading and running official installer"
-  # The same SoftMaker installer auto-detects DEB vs RPM — works on Ubuntu unchanged.
-  # Also configures the apt repo so future updates flow through 'apt upgrade'.
+  if ! curl -fsSL --max-time 5 -o /dev/null https://softmaker.net/down/install-softmaker-freeoffice-2024.sh 2>/dev/null; then
+    warning "Cannot reach softmaker.net — skipping FreeOffice."
+    warning "Run option [4] later when connected."
+    return
+  fi
+
+  step "Running official SoftMaker installer (also sets up apt repo for future updates)"
+  try sudo apt-get install -y curl
   if curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | sudo bash; then
-    ok "FreeOffice installed successfully."
+    ok "FreeOffice installed."
   else
-    warning "Failed to install FreeOffice. Try manually:"
+    warning "FreeOffice install failed. Try manually:"
     echo "  curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | sudo bash"
   fi
 }
