@@ -302,7 +302,7 @@ install_apt_packages() {
 
   step "Utilities"
   try "${APT_INSTALL[@]}" \
-    timeshift solaar dreamchess lm-sensors
+    timeshift solaar dreamchess lm-sensors drawing
 
   step "Deskflow (share mouse/keyboard across computers — Wayland native)"
   # deskflow is in Ubuntu repos from 25.04+; fall back to Flatpak if absent.
@@ -542,25 +542,31 @@ install_gnome_extensions() {
     export PATH="$HOME/.local/bin:$PATH"
   fi
 
-  # Ubuntu's own AppIndicator extension — disable to let the upstream version take over.
-  # (Ubuntu Dock is left enabled — Dash to Dock is no longer installed.)
+  # Ubuntu's built-in AppIndicator — disable to let the upstream version take over.
   if gnome-extensions list 2>/dev/null | grep -q '^ubuntu-appindicators@ubuntu.com$'; then
-    step "Disabling Ubuntu AppIndicators in favor of the upstream version"
+    step "Disabling Ubuntu AppIndicators in favor of upstream"
     try gnome-extensions disable ubuntu-appindicators@ubuntu.com
   fi
 
-  # NOTE: Dash to Dock is NOT installed — we keep Ubuntu Dock (the default,
-  # itself a fork of Dash to Dock) and just reconfigure it in apply_settings()
-  # to behave as a centered floating dock at the bottom.
+  # Ubuntu Dock conflicts with Dash to Dock — disable it first.
+  if gnome-extensions list 2>/dev/null | grep -q '^ubuntu-dock@ubuntu.com$'; then
+    step "Disabling Ubuntu Dock in favor of Dash to Dock"
+    try gnome-extensions disable ubuntu-dock@ubuntu.com
+  fi
+
   EXTENSIONS=(
-    appindicatorsupport@rgcjonas.gmail.com    # AppIndicator (system tray support)
-    blur-my-shell@aunetx                      # Blur my Shell
-    caffeine@patapon.info                     # Caffeine (prevent suspend)
-    clipboard-indicator@tudmotu.com           # Clipboard Indicator (clipboard manager)
-    gsconnect@andyholmes.github.io            # GSConnect (KDE Connect for GNOME)
-    tilingshell@ferrarodomenico.com           # Tiling Shell
-    Vitals@CoreCoding.com                     # Vitals (CPU/RAM/temp/network monitor in panel)
-    AlphabeticalAppGrid@stuarthayhurst        # Alphabetical App Grid
+    appindicatorsupport@rgcjonas.gmail.com          # AppIndicator
+    blur-my-shell@aunetx                            # Blur my Shell
+    BringOutSubmenuOfPowerOffLogoutButton@pratap.fastmail.fm  # Power Off submenu
+    caffeine@patapon.info                           # Caffeine
+    clipboard-indicator@tudmotu.com                 # Clipboard Indicator
+    dash-to-dock@micxgx.gmail.com                   # Dash to Dock
+    editdesktopfiles@dannflower                     # Edit Desktop Files
+    gsconnect@andyholmes.github.io                  # GSConnect
+    just-perfection-desktop@just-perfection         # Just Perfection
+    tilingshell@ferrarodomenico.com                 # Tiling Shell
+    Vitals@CoreCoding.com                           # Vitals
+    AlphabeticalAppGrid@stuarthayhurst              # Alphabetical App Grid
   )
 
   if command -v gext &>/dev/null; then
@@ -812,8 +818,8 @@ apply_settings() {
 
   # ── Wallpaper ──
   step "Downloading and applying wallpaper"
-  WALLPAPER_URL="https://www.nasa.gov/wp-content/uploads/2026/04/art002e009288orig.jpg"
-  WALLPAPER_PATH="$HOME/Pictures/nasa-wallpaper.jpg"
+  WALLPAPER_URL="https://raw.githubusercontent.com/felipy2k/Ubuntu-Y2K/main/Y2K_Wallpaper.jpeg"
+  WALLPAPER_PATH="$HOME/Pictures/Y2K_Wallpaper.jpeg"
   mkdir -p "$HOME/Pictures"
   if curl -fsSL "$WALLPAPER_URL" -o "$WALLPAPER_PATH"; then
     try gsettings set org.gnome.desktop.background picture-uri      "file://$WALLPAPER_PATH"
