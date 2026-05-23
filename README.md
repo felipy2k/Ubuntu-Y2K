@@ -59,7 +59,7 @@ bash ubuntu-y2k.sh
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
-| 🔧 Utilities | Timeshift, Solaar, Dreamchess, lm-sensors, Deskflow |
+| 🔧 Utilities | Timeshift, Solaar, Dreamchess, lm-sensors, Deskflow, Drawing |
 | 🔒 VPN | NordVPN (official installer) |
 | 📄 Office | FreeOffice 2024 (replaces LibreOffice) |
 
@@ -92,9 +92,13 @@ Installed via `gnome-extensions-cli`:
 |-----------|-------------|
 | AppIndicator Support | System tray icon support |
 | Blur my Shell | Blur effect on GNOME Shell panels and overview |
+| Bring Out Submenu Of Power Off Button | Expands the power menu with individual options |
 | Caffeine | Prevent automatic suspend |
 | Clipboard Indicator | Clipboard history manager |
+| Dash to Dock | Customisable dock |
+| Edit Desktop Files | Edit .desktop files directly from the app grid |
 | GSConnect | KDE Connect integration for GNOME |
+| Just Perfection | Fine-tune GNOME Shell UI elements |
 | Tiling Shell | Window tiling manager |
 | Vitals | CPU / RAM / temp / network monitor in the top bar |
 | Alphabetical App Grid | Sort the app grid alphabetically |
@@ -105,7 +109,9 @@ Installed via `gnome-extensions-cli`:
 
 - 🌑 Dark mode
 - 🖼️ Papirus icon theme
-- 🌌 NASA wallpaper
+- 🌌 Custom wallpaper (hosted in this repo)
+
+![Wallpaper](https://raw.githubusercontent.com/felipy2k/Ubuntu-Y2K/main/Y2K_Wallpaper.jpeg)
 - 🪟 Minimize + Maximize title bar buttons
 - 🏠 Home icon hidden from desktop
 - 🞋 Ubuntu Dock → bottom, centered, floating (not extended)
@@ -162,3 +168,8 @@ The script only removes `snap-store` if `gnome-software` is already installed, s
 **Reboot required**  
 Always reboot after running the script to activate all drivers, extensions, and settings.
 
+---
+
+## 📄 License
+
+MIT
