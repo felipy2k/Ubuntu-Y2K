@@ -120,6 +120,7 @@ Installed via `gnome-extensions-cli`:
 - 🎬 VLC as default audio and video player
 - 🕐 Clock shows date and seconds
 - 🖥️ Ptyxis terminal → GNOME colour palette + Yaru orange prompt (`user@host`)
+- ⌨️ Cedilla fix for pt-BR keyboards (`ç` on US-International layout, system-wide)
 
 ---
 
