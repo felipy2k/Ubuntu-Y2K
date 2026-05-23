@@ -302,7 +302,7 @@ install_apt_packages() {
 
   step "Utilities"
   try "${APT_INSTALL[@]}" \
-    timeshift solaar dreamchess lm-sensors drawing
+    timeshift solaar dreamchess lm-sensors drawing file-roller
 
   step "Deskflow (share mouse/keyboard across computers — Wayland native)"
   # deskflow is in Ubuntu repos from 25.04+; fall back to Flatpak if absent.
@@ -388,7 +388,6 @@ install_flatpaks() {
     # System utilities
     com.mattjakeman.ExtensionManager        # GNOME Extension Manager
     com.github.tchx84.Flatseal              # Flatpak permissions manager
-    io.github.peazip.PeaZip                 # Archive manager
     com.system76.Popsicle                   # USB image flasher
     com.github.ADBeveridge.Raider           # File Shredder
     org.localsend.localsend_app             # LocalSend (LAN file sharing)
@@ -705,6 +704,10 @@ apply_settings() {
   # ── Title bar buttons: add Minimize and Maximize (right side) ──
   try gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'
 
+  # ── Vitals extension — point to Resources (native Ubuntu 26.04 system monitor) ──
+  step "Configuring Vitals monitor command → Resources"
+  try gsettings set org.gnome.shell.extensions.vitals system-monitor '/usr/bin/resources'
+
   # ── Desktop icons (DING — Desktop Icons NG) ──
   # Hide the Home folder shortcut on the desktop. Trash and other defaults stay.
   step "Hiding Home icon from the desktop"
@@ -881,7 +884,7 @@ verify_final() {
   echo
   echo -e "${BOLD}── Installed Flatpaks ──${NC}"
   flatpak list --app --columns=application 2>/dev/null | grep -E \
-    "Alpaca|Flatseal|Blanket|Raider|FreeCAD|Upscayl|Shotcut|VideoTrimmer|cameractrls|converseen|nokse22.Exhibit|Minder|Motrix|localsend|PeaZip|Podcasts|Popsicle|Shortwave|sticky|Converter|ExtensionManager|PodmanDesktop" \
+    "Alpaca|Flatseal|Blanket|Raider|FreeCAD|Upscayl|Shotcut|VideoTrimmer|cameractrls|converseen|nokse22.Exhibit|Minder|Motrix|localsend|Podcasts|Popsicle|Shortwave|sticky|Converter|ExtensionManager|PodmanDesktop" \
     || warning "Some expected Flatpaks may not be installed."
 
   echo
