@@ -548,19 +548,12 @@ install_gnome_extensions() {
     try gnome-extensions disable ubuntu-appindicators@ubuntu.com
   fi
 
-  # Ubuntu Dock conflicts with Dash to Dock — disable it first.
-  if gnome-extensions list 2>/dev/null | grep -q '^ubuntu-dock@ubuntu.com$'; then
-    step "Disabling Ubuntu Dock in favor of Dash to Dock"
-    try gnome-extensions disable ubuntu-dock@ubuntu.com
-  fi
-
   EXTENSIONS=(
     appindicatorsupport@rgcjonas.gmail.com          # AppIndicator
     blur-my-shell@aunetx                            # Blur my Shell
     BringOutSubmenuOfPowerOffLogoutButton@pratap.fastmail.fm  # Power Off submenu
     caffeine@patapon.info                           # Caffeine
     clipboard-indicator@tudmotu.com                 # Clipboard Indicator
-    dash-to-dock@micxgx.gmail.com                   # Dash to Dock
     editdesktopfiles@dannflower                     # Edit Desktop Files
     gsconnect@andyholmes.github.io                  # GSConnect
     just-perfection-desktop@just-perfection         # Just Perfection
