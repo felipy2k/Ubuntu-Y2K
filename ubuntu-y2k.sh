@@ -299,9 +299,14 @@ install_apt_packages() {
     google-chrome-stable torbrowser-launcher
 
   step "Firefox (.deb from Mozilla Team PPA)"
+  # Remove the snap FIRST to prevent profile conflicts — if both snap and .deb
+  # coexist even briefly, Firefox corrupts its profile on first launch.
+  if command -v snap &>/dev/null && snap list firefox &>/dev/null 2>&1; then
+    step "Removing Firefox snap before installing .deb (prevents profile conflict)"
+    try sudo snap remove --purge firefox
+  fi
   # The PPA pin (priority 1001, set in add_repos) selects this version.
-  # The snap shim's '1:' epoch makes apt see this as a downgrade — that's
-  # what --allow-downgrades in APT_INSTALL handles.
+  # --allow-downgrades handles the snap shim's '1:' epoch.
   try "${APT_INSTALL[@]}" firefox
 
   step "Multimedia apps"
