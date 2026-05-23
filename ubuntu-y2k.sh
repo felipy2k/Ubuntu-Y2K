@@ -260,6 +260,27 @@ install_apt_packages() {
     git wget curl fastfetch pipx papirus-icon-theme \
     build-essential dkms pciutils
 
+  step "papirus-folders (folder colour tool — not in Ubuntu repos, PPA required)"
+  # The Papirus PPA supports Ubuntu 26.04 (Resolute) but only ships papirus-folders
+  # starting from this PPA — it's not in the main Ubuntu repos.
+  if ! command -v papirus-folders &>/dev/null; then
+    try sudo add-apt-repository -y ppa:papirus/papirus
+    try sudo apt-get update
+    if apt-cache show papirus-folders &>/dev/null; then
+      try "${APT_INSTALL[@]}" papirus-folders
+    else
+      # PPA doesn't have it yet — fall back to the official GitHub installer
+      step "papirus-folders not in PPA — using GitHub installer"
+      if curl -fsSL --max-time 10 -o /dev/null https://git.io/papirus-folders-install 2>/dev/null; then
+        try bash -c 'wget -qO- https://git.io/papirus-folders-install | sh'
+      else
+        warning "Cannot reach GitHub — papirus-folders not installed. Folder colours will be default blue."
+      fi
+    fi
+  else
+    ok "papirus-folders already installed."
+  fi
+
   step "Flatpak runtime + GNOME Software integration plugin"
   # flatpak provides the runtime; gnome-software-plugin-flatpak is what makes
   # Flatpak apps show up and update inside GNOME Software's UI.
@@ -697,6 +718,10 @@ apply_settings() {
 
   # ── Appearance ──
   try gsettings set org.gnome.desktop.interface icon-theme         'Papirus'
+  # Set Papirus folder colour to Yaru (Ubuntu's official orange accent)
+  if command -v papirus-folders &>/dev/null; then
+    try papirus-folders -C yaru
+  fi
   try gsettings set org.gnome.desktop.interface color-scheme       'prefer-dark'
   try gsettings set org.gnome.desktop.interface clock-show-date    true
   try gsettings set org.gnome.desktop.interface clock-show-seconds true
@@ -707,6 +732,28 @@ apply_settings() {
   # ── Vitals extension — point to Resources (native Ubuntu 26.04 system monitor) ──
   step "Configuring Vitals monitor command → Resources"
   try gsettings set org.gnome.shell.extensions.vitals system-monitor '/usr/bin/resources'
+
+  # ── Ptyxis terminal — GNOME palette + Yaru orange prompt ──
+  step "Setting Ptyxis palette to GNOME"
+  PTYXIS_PROFILE=$(gsettings get org.gnome.Ptyxis default-profile-uuid 2>/dev/null | tr -d "'")
+  if [[ -n "$PTYXIS_PROFILE" ]]; then
+    try gsettings set "org.gnome.Ptyxis.Profile:/org/gnome/Ptyxis/Profiles/${PTYXIS_PROFILE}/" \
+      palette 'gnome'
+  else
+    warning "Ptyxis profile not found — skipping palette configuration."
+  fi
+
+  step "Setting Yaru orange prompt in .bashrc"
+  if ! grep -q 'YARU_PS1' "$HOME/.bashrc" 2>/dev/null; then
+    cat >> "$HOME/.bashrc" <<'EOF'
+
+# Ubuntu-Y2K — Yaru orange prompt (#E95420)
+PS1='\[\e[38;2;233;84;32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
+EOF
+    ok "Prompt set. Restart terminal or run: source ~/.bashrc"
+  else
+    ok "Yaru prompt already set in .bashrc."
+  fi
 
   # ── Desktop icons (DING — Desktop Icons NG) ──
   # Hide the Home folder shortcut on the desktop. Trash and other defaults stay.
@@ -824,6 +871,21 @@ apply_settings() {
     ok "Wallpaper applied."
   else
     warning "Failed to download wallpaper. Check your connection."
+  fi
+
+  # ── Prompt — Yaru orange for user@host ──
+  # \[\e[38;2;233;84;32m\] = #E95420 (Yaru orange) in 24-bit colour
+  step "Setting Yaru orange prompt in .bashrc"
+  YARU_PS1='\[\e[38;2;233;84;32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
+  if ! grep -q 'YARU_PS1' "$HOME/.bashrc" 2>/dev/null; then
+    cat >> "$HOME/.bashrc" <<EOF
+
+# Ubuntu-Y2K — Yaru orange prompt
+PS1='${YARU_PS1}'
+EOF
+    ok "Prompt set. Restart the terminal or run: source ~/.bashrc"
+  else
+    ok "Yaru prompt already set in .bashrc."
   fi
 
   ok "Settings applied."
