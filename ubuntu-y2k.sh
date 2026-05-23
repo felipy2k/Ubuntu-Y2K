@@ -91,6 +91,9 @@ if [[ "$EUID" -eq 0 ]]; then
   exit 1
 fi
 
+# Fallback for $USER — with `set -u` an unset USER (some non-login shells) would abort.
+USER="${USER:-$(whoami)}"
+
 # Detect Ubuntu version from /etc/os-release (e.g. "26.04")
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
@@ -382,11 +385,13 @@ install_freeoffice() {
 
   step "Running official SoftMaker installer (also sets up apt repo for future updates)"
   try sudo apt-get install -y curl
-  if curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | sudo bash; then
+  # tr -d '\r' strips Windows CR line-endings the installer sometimes ships with,
+  # which otherwise break `bash` parsing and cause a silent install failure.
+  if curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | tr -d '\r' | sudo bash; then
     ok "FreeOffice installed."
   else
     warning "FreeOffice install failed. Try manually:"
-    echo "  curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | sudo bash"
+    printf '%s\n' '  curl -fsSL https://softmaker.net/down/install-softmaker-freeoffice-2024.sh | tr -d "\r" | sudo bash'
   fi
 }
 
@@ -889,6 +894,18 @@ EOF
   else
     ok "Yaru prompt already set in .bashrc."
   fi
+
+  # ── Cedilla fix for pt-BR (US-International keyboard) ──
+  # Makes ' + c produce 'ç' instead of 'ć' in GTK/Qt apps. Applied system-wide
+  # via /etc/environment so it survives reboots and applies to all users.
+  step "Configuring cedilla for pt-BR keyboards"
+  if ! grep -q '^GTK_IM_MODULE=cedilla' /etc/environment 2>/dev/null; then
+    echo 'GTK_IM_MODULE=cedilla' | sudo tee -a /etc/environment > /dev/null
+  fi
+  if ! grep -q '^QT_IM_MODULE=cedilla' /etc/environment 2>/dev/null; then
+    echo 'QT_IM_MODULE=cedilla' | sudo tee -a /etc/environment > /dev/null
+  fi
+  ok "Cedilla configured (takes effect after logout/reboot)."
 
   ok "Settings applied."
 }
