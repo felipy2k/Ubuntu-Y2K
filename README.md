@@ -108,7 +108,7 @@ Installed via `gnome-extensions-cli`:
 ### 🎨 Visual Settings
 
 - 🌑 Dark mode
-- 🖼️ Papirus icon theme
+- 🖼️ Papirus icon theme with **Yaru folder colour** (Ubuntu orange)
 - 🌌 Custom wallpaper (hosted in this repo)
 
 ![Wallpaper](https://raw.githubusercontent.com/felipy2k/Ubuntu-Y2K/main/Y2K_Wallpaper.jpeg)
@@ -119,6 +119,7 @@ Installed via `gnome-extensions-cli`:
 - 🌐 Google Chrome as default browser (Wayland + touchpad gesture flags)
 - 🎬 VLC as default audio and video player
 - 🕐 Clock shows date and seconds
+- 🖥️ Ptyxis terminal → GNOME colour palette + Yaru orange prompt (`user@host`)
 
 ---
 
