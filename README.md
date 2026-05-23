@@ -59,7 +59,7 @@ bash ubuntu-y2k.sh
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
-| 🔧 Utilities | Timeshift, Solaar, Dreamchess, lm-sensors, Deskflow, Drawing |
+| 🔧 Utilities | Timeshift, Solaar, Dreamchess, lm-sensors, Deskflow, Drawing, File Roller |
 | 🔒 VPN | NordVPN (official installer) |
 | 📄 Office | FreeOffice 2024 (replaces LibreOffice) |
 
@@ -77,7 +77,7 @@ bash ubuntu-y2k.sh
 
 | Category | Apps |
 |----------|------|
-| 🔧 System | Extension Manager, Flatseal, PeaZip, Popsicle, Raider, LocalSend, Switcheroo, Podman Desktop |
+| 🔧 System | Extension Manager, Flatseal, Popsicle, Raider, LocalSend, Switcheroo, Podman Desktop |
 | 🎬 Multimedia | Shotcut, Video Trimmer, Camera Controls, Converseen |
 | 🚀 Productivity | FreeCAD, Upscayl, Exhibit, Minder, Motrix |
 | 🎶 Entertainment | Blanket, Shortwave, Podcasts, Color Picker, Sticky Notes, Alpaca |
@@ -99,7 +99,8 @@ Installed via `gnome-extensions-cli`:
 | GSConnect | KDE Connect integration for GNOME |
 | Just Perfection | Fine-tune GNOME Shell UI elements |
 | Tiling Shell | Window tiling manager |
-| Vitals | CPU / RAM / temp / network monitor in the top bar |
+| Vitals | CPU / RAM / temp / network monitor in the top bar (opens Resources on click) |
+| Alphabetical App Grid | Sort the app grid alphabetically |
 | Alphabetical App Grid | Sort the app grid alphabetically |
 
 ---
