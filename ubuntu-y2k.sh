@@ -350,6 +350,26 @@ install_apt_packages() {
     try flatpak install -y flathub org.deskflow.deskflow
   fi
 
+  # ── Discord — official .deb (no apt repo; Discord auto-updates itself) ──
+  step "Discord"
+  if ! dpkg -s discord &>/dev/null; then
+    if curl -fsSL --max-time 10 -o /dev/null https://discord.com/api/download?platform=linux 2>/dev/null; then
+      DISCORD_DEB="/tmp/discord.deb"
+      if curl -fsSL "https://discord.com/api/download?platform=linux&format=deb" -o "$DISCORD_DEB"; then
+        try sudo dpkg -i "$DISCORD_DEB"
+        try sudo apt-get install -f -y   # fix any missing dependencies
+        rm -f "$DISCORD_DEB"
+        ok "Discord installed."
+      else
+        warning "Failed to download Discord .deb."
+      fi
+    else
+      warning "Cannot reach discord.com — skipping Discord."
+    fi
+  else
+    ok "Discord already installed (skipping)."
+  fi
+
   # ── NordVPN — official installer (handles repo + GPG + install) ──
   step "NordVPN"
   if ! command -v nordvpn &>/dev/null; then
@@ -927,7 +947,7 @@ verify_final() {
   echo
   echo -e "${BOLD}── APT packages that should exist ──${NC}"
   dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -E \
-    "^google-chrome-stable$|^firefox$|^vlc$|^audacity$|^darktable$|^handbrake$|^inkscape$|^easyeffects$|^gimp$|^blender$|^steam|^dreamchess$|^nordvpn$|^obs-studio$|^gnome-software$|^papirus-icon-theme$|^softmaker-freeoffice|^solaar$|^timeshift$|^deja-dup$" \
+    "^google-chrome-stable$|^firefox$|^vlc$|^audacity$|^darktable$|^handbrake$|^inkscape$|^easyeffects$|^gimp$|^blender$|^steam|^dreamchess$|^nordvpn$|^obs-studio$|^gnome-software$|^papirus-icon-theme$|^softmaker-freeoffice|^solaar$|^timeshift$|^deja-dup$|^discord$" \
     || warning "Some APT packages may not be installed."
 
   echo
