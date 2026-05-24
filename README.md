@@ -13,6 +13,41 @@ Automates repositories, codecs, packages, Flatpaks, GNOME extensions, default ap
 
 ---
 
+## 💾 Disk Space Requirements
+
+> Sizes measured via `apt-cache` (Ubuntu 26.04 packages) + Flathub published sizes.  
+> Values reflect **installed size on disk**, not download size.
+
+| 📦 Component | 💿 Size | 📝 Notes |
+|---|---|---|
+| 🎵 Codecs (ffmpeg + GStreamer stack) | ~25 MB | |
+| 🌐 Browsers (Chrome + Firefox + Discord) | ~370 MB | |
+| 🎬 Multimedia (VLC, Audacity, Darktable, HandBrake, EasyEffects, OBS) | ~200 MB | |
+| 🎨 Graphics / 3D (GIMP + Inkscape + Blender) | ~200 MB | |
+| 🖥️ GNOME apps + Utilities | ~260 MB | |
+| 🖼️ Papirus icon theme | ~195 MB | Large — hundreds of icon variants |
+| 📄 FreeOffice 2024 | ~700 MB | |
+| 🎮 Steam (`steam-installer` APT package) | ~1 MB | Tiny APT package — bootstraps on first launch |
+| 🎮 Steam runtime (downloaded on first launch) | ~1.5 GB | Downloaded by Steam itself, not by APT |
+| 📦 Flatpaks (22 apps + GNOME/KDE runtimes) | ~3.2 GB | Largest single component of the install |
+| 🟢 NVIDIA driver (`nvidia-driver-*` + DKMS) | ~250 MB | Only if NVIDIA GPU present |
+| 🔷 CUDA Toolkit — `nvcc`, cuBLAS, headers | ~4.0 GB | **Optional** — prompted during install |
+
+### Totals
+
+| 🌍 Scenario | 💿 Disk Used | 💡 Recommended Free Space |
+|---|---|---|
+| Base only (APT + FreeOffice + Flatpaks, no Steam runtime) | ~4.8 GB | **8 GB** |
+| + Steam runtime (typical gaming setup) | ~6.3 GB | **10 GB** |
+| + NVIDIA driver | ~6.6 GB | **10 GB** |
+| + CUDA Toolkit | ~10.6 GB | **15 GB** |
+
+> ⚠️ The script checks for **15 GB free** before running option `[1] Run EVERYTHING` — this safely covers the full scenario including CUDA. If you are skipping CUDA, 10 GB is sufficient.
+
+---
+
+
+
 ## 🚀 Usage
 
 ```bash
