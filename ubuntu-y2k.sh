@@ -326,8 +326,11 @@ install_apt_packages() {
     gnome-tweaks baobab nautilus deja-dup gnome-boxes gnome-calculator \
     gnome-calendar gnome-snapshot gnome-characters gnome-connections \
     gnome-contacts simple-scan gnome-disk-utility gnome-text-editor \
-    gnome-font-viewer gnome-color-manager gnome-software gnome-clocks \
-    gnome-logs evince loupe
+    gnome-font-viewer gnome-color-manager gnome-clocks \
+    gnome-logs evince loupe \
+    gnome-software packagekit
+    # packagekit is the APT backend for GNOME Software — without it, the store
+    # only shows Flatpaks. Our --no-install-recommends flag would otherwise skip it.
 
   step "Utilities"
   try "${APT_INSTALL[@]}" \
@@ -586,7 +589,6 @@ install_gnome_extensions() {
     BringOutSubmenuOfPowerOffLogoutButton@pratap.fastmail.fm  # Power Off submenu
     caffeine@patapon.info                           # Caffeine
     clipboard-indicator@tudmotu.com                 # Clipboard Indicator
-    editdesktopfiles@dannflower                     # Edit Desktop Files
     gsconnect@andyholmes.github.io                  # GSConnect
     just-perfection-desktop@just-perfection         # Just Perfection
     tilingshell@ferrarodomenico.com                 # Tiling Shell
@@ -755,18 +757,6 @@ apply_settings() {
     warning "Ptyxis profile not found — skipping palette configuration."
   fi
 
-  step "Setting Yaru orange prompt in .bashrc"
-  if ! grep -q 'YARU_PS1' "$HOME/.bashrc" 2>/dev/null; then
-    cat >> "$HOME/.bashrc" <<'EOF'
-
-# Ubuntu-Y2K — Yaru orange prompt (#E95420)
-PS1='\[\e[38;2;233;84;32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
-EOF
-    ok "Prompt set. Restart terminal or run: source ~/.bashrc"
-  else
-    ok "Yaru prompt already set in .bashrc."
-  fi
-
   # ── Desktop icons (DING — Desktop Icons NG) ──
   # Hide the Home folder shortcut on the desktop. Trash and other defaults stay.
   step "Hiding Home icon from the desktop"
@@ -888,12 +878,13 @@ EOF
   # ── Prompt — Yaru orange for user@host ──
   # \[\e[38;2;233;84;32m\] = #E95420 (Yaru orange) in 24-bit colour
   step "Setting Yaru orange prompt in .bashrc"
-  YARU_PS1='\[\e[38;2;233;84;32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
-  if ! grep -q 'YARU_PS1' "$HOME/.bashrc" 2>/dev/null; then
-    cat >> "$HOME/.bashrc" <<EOF
+  # Guard uses '# Ubuntu-Y2K' which IS literally written to .bashrc — the old
+  # 'YARU_PS1' guard was broken because the heredoc expands the variable.
+  if ! grep -q '# Ubuntu-Y2K' "$HOME/.bashrc" 2>/dev/null; then
+    cat >> "$HOME/.bashrc" <<'EOF'
 
-# Ubuntu-Y2K — Yaru orange prompt
-PS1='${YARU_PS1}'
+# Ubuntu-Y2K — Yaru orange prompt (#E95420)
+PS1='\[\e[38;2;233;84;32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
 EOF
     ok "Prompt set. Restart the terminal or run: source ~/.bashrc"
   else
