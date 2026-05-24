@@ -55,6 +55,7 @@ bash ubuntu-y2k.sh
 | Category | Apps |
 |----------|------|
 | 🌐 Browsers | Google Chrome, Firefox (native .deb), Tor Browser |
+| 💬 Communication | Discord (.deb) |
 | 🎬 Multimedia | VLC, Audacity, Darktable, HandBrake, EasyEffects, OBS Studio |
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam |
@@ -95,7 +96,6 @@ Installed via `gnome-extensions-cli`:
 | Bring Out Submenu Of Power Off Button | Expands the power menu with individual options |
 | Caffeine | Prevent automatic suspend |
 | Clipboard Indicator | Clipboard history manager |
-| Edit Desktop Files | Edit .desktop files directly from the app grid |
 | GSConnect | KDE Connect integration for GNOME |
 | Just Perfection | Fine-tune GNOME Shell UI elements |
 | Tiling Shell | Window tiling manager |
