@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.11.29-r2"
+SCRIPT_VERSION="2026.11.30-r9"
 if [[ "${1:-}" == --version ]]; then
   printf 'Ubuntu Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -106,7 +106,7 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 . /etc/os-release
-[[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 ]] || { fail "Requer Ubuntu 26.04."; exit 1; }
+[[ "$ID" == ubuntu && ( "$VERSION_ID" == 26.04 || "$VERSION_ID" == 26.10 ) ]] || { fail "Requer Ubuntu 26.04 ou 26.10."; exit 1; }
 gpu_devices_from_sysfs() {
   local path class vendor device seen=0
   local -a records=()
@@ -141,6 +141,7 @@ gpu_vendor_present() {
 }
 
 FLATPAK_IDS=(
+    io.github.bytezz.IPLookup
     # System utilities
     com.mattjakeman.ExtensionManager        # GNOME Extension Manager
     net.nokyan.Resources                    # Resource monitor
@@ -155,10 +156,8 @@ FLATPAK_IDS=(
     # Multimedia
     org.shotcut.Shotcut                     # Video editor
     org.gnome.gitlab.YaLTeR.VideoTrimmer    # Video trimmer
-    hu.irl.cameractrls                      # Camera controls
     net.fasterland.converseen               # Batch image converter
 
-    org.jellyfin.JellyfinDesktop            # Jellyfin desktop client
     net.krafting.Playlifin                  # Jellyfin music client
 
     # Productivity / Creativity
@@ -203,7 +202,7 @@ install_gnome_extensions() {
   if ! has_gui_session; then
     warning "No graphical session detected (no D-Bus session bus)."
     warning "GNOME extensions need a running GNOME session to install and enable."
-    warning "Run option [7] from inside your GNOME session (not over SSH/TTY). Skipping."
+    warning "Execute em uma sessão GNOME para configurar as extensões."
     return 1
   fi
 
@@ -313,7 +312,7 @@ apply_settings() {
   if ! has_gui_session; then
     warning "No graphical session detected (no D-Bus session bus)."
     warning "Visual settings rely on gsettings/gio and must run inside your GNOME session."
-    warning "Run option [8] from a terminal inside GNOME (not over SSH/TTY). Skipping."
+    warning "Execute em uma sessão GNOME para aplicar o visual."
     return 1
   fi
 
@@ -345,7 +344,7 @@ apply_settings() {
 
   if [[ ! -f /usr/share/applications/vlc.desktop ]]; then
     warning "VLC is not installed yet — skipping default media player setup."
-    warning "Re-run option [8] after installing VLC (APT: vlc)."
+    warning "Instale o VLC para configurar as associações de mídia."
   else
     MEDIA_TYPES=(
     video/mp4
@@ -425,7 +424,134 @@ apps() {
   apt_install software-properties-common curl || return 1
   sudo add-apt-repository -y universe && sudo add-apt-repository -y multiverse && refresh || return 1
   local p
-  local -a packages=(
+
+  for p in "${packages[@]}"; do
+    installed "$p" || try apt_install -y "$p"
+  done
+  if GPU_DEVICES=$(gpu_devices); then
+    if gpu_vendor_present 1002; then try apt_install mesa-va-drivers; fi
+    if gpu_vendor_present 8086; then try apt_install intel-media-va-driver; fi
+  fi
+}
+flatpaks() {
+  command -v flatpak >/dev/null || apt_install flatpak || return 1
+  flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo || return 1
+  local app
+  for app in "${FLATPAK_IDS[@]}" com.usebottles.bottles org.gnome.Connections; do
+    flatpak info --system "$app" >/dev/null 2>&1 || flatpak info --user "$app" >/dev/null 2>&1 || try flatpak install --user -y flathub "$app"
+  done
+  user_apps
+}
+cleanup_apps() {
+  local -a targets=()
+  local p
+  if installed vlc; then
+    for p in rhythmbox totem gnome-music; do installed "$p" && targets+=("$p"); done
+  fi
+  if installed softmaker-freeoffice-2024; then
+    for p in libreoffice-writer libreoffice-calc libreoffice-impress; do installed "$p" && targets+=("$p"); done
+  fi
+  if (( ${#targets[@]} )); then sudo apt-get remove "${targets[@]}"; fi
+}
+desktop() {
+  has_gui_session || { note "Abra pelo terminal do GNOME."; return 1; }
+  apply_settings
+  try gsettings set org.gnome.shell.extensions.dash-to-dock dock-position BOTTOM
+  try gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false
+  # DING draws desktop icons, including mounted volumes and personal files.
+  # Disabling it leaves the files accessible through Nautilus.
+  local extensions
+  extensions=$(gnome-extensions list) || return 1
+  if grep -Fxq 'ding@rastersoft.com' <<< "$extensions"; then
+    try gnome-extensions disable ding@rastersoft.com
+  fi
+  if grep -Fxq 'ubuntu-dock@ubuntu.com' <<< "$extensions"; then
+    try gnome-extensions enable ubuntu-dock@ubuntu.com
+  fi
+}
+vendor_deb() (
+  local package="$1" url="$2" work file
+  installed "$package" && return 0
+  work=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$work"' EXIT
+  file="$work/package.deb"
+  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" &&
+    [[ $(dpkg-deb -f "$file" Package) == "$package" ]] &&
+    [[ $(dpkg-deb -f "$file" Architecture) == "$(dpkg --print-architecture)" || $(dpkg-deb -f "$file" Architecture) == all ]] &&
+    apt_install -y "$file" && installed "$package"
+)
+vendor_script() (
+  local package="$1" url="$2" file
+  shift 2
+  installed "$package" && return 0
+  file=$(mktemp) || return 1
+  trap 'rm -f -- "$file"' EXIT
+  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" &&
+    sudo bash "$file" "$@" && installed "$package"
+)
+distroav() {
+  local url
+  installed distroav && return 0
+  url=$(curl -fsSL https://api.github.com/repos/DistroAV/DistroAV/releases/latest |
+    python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"].lower().endswith(".deb") and any(t in a["name"].lower() for t in ("x86_64","amd64"))))') || return 1
+  vendor_deb distroav "$url"
+}
+release_deb() {
+  local package="$1" repo="$2" arch url
+  installed "$package" && return 0
+  arch=$(dpkg --print-architecture) || return 1
+  url=$(curl -fsSL --retry 2 "https://api.github.com/repos/$repo/releases/latest" |
+    python3 -c 'import json,sys
+arch=sys.argv[1]
+aliases={"amd64":("amd64","x86_64"),"arm64":("arm64","aarch64")}.get(arch,(arch,))
+all_assets=json.load(sys.stdin)["assets"]
+assets=[a for a in all_assets if a["name"].lower().endswith(".deb") and any(t in a["name"].lower() for t in aliases) and "debug" not in a["name"].lower()]
+if not assets and sys.argv[2]=="moonfin":
+    assets=[a for a in all_assets if a["name"].startswith("Moonfin_Linux_v") and a["name"].endswith(".deb")]
+if len(assets)!=1: sys.exit("No unique DEB for "+arch)
+print(assets[0]["browser_download_url"])' "$arch" "$package") || return 1
+  vendor_deb "$package" "$url"
+}
+user_apps() {
+  local dest="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  mkdir -p "$dest" || return 1
+  cat > "$dest/ubuntu-y2k-drive.desktop" <<'ENTRY'
+[Desktop Entry]
+Type=Application
+Name=Google Drive
+Icon=web-browser
+Exec=xdg-open https://drive.google.com/
+Categories=Network;
+ENTRY
+  if ! [[ -d "$HOME/.var/app/org.gimp.GIMP/config/GIMP" ]]; then
+    note "PhotoGIMP: abra e feche o GIMP uma vez e repita a opção 5 para aplicar o perfil."
+    return 0
+  fi
+  local answer
+  read -rp 'Aplicar o perfil PhotoGIMP ao GIMP atual? [s/N] ' answer || return 1
+  if [[ ${answer,,} == s ]]; then
+    ( work=$(mktemp -d) || exit 1
+      trap 'rm -rf -- "$work"' EXIT
+      git clone --depth 1 https://github.com/Diolinux/PhotoGIMP.git "$work/profile" &&
+        cd "$work/profile" && bash install.sh )
+  fi
+}
+vendor_debs() {
+  local arch
+  arch=$(dpkg --print-architecture) || return 1
+  try vendor_deb google-chrome-stable "https://dl.google.com/linux/direct/google-chrome-stable_current_${arch}.deb"
+  try vendor_deb chatgpt "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${arch}.deb"
+  try release_deb openlogi AprilNEA/OpenLogi
+  try release_deb balena-etcher balena-io/etcher
+  try vendor_script softmaker-freeoffice-2024 https://softmaker.net/down/install-softmaker-freeoffice-2024.sh
+  try vendor_script nordvpn-gui https://downloads.nordcdn.com/apps/linux/install.sh -p nordvpn-gui
+  if installed nordvpn; then try sudo usermod -aG nordvpn "$(id -un)"; fi
+  try release_deb moonfin Moonfin-Client/Moonfin-Core
+  try distroav
+}
+packages=(
+    cpu-x
+    lact
     software-properties-common
     git
     wget
@@ -442,7 +568,6 @@ apps() {
     handbrake
     easyeffects
     obs-studio
-    cheese
     inkscape
     blender
     steam-installer
@@ -495,104 +620,75 @@ apps() {
     gnome-shell-extension-ubuntu-dock
     gnome-shell-extension-appindicator
   )
-  for p in "${packages[@]}"; do
-    installed "$p" || try apt_install -y "$p"
+working_nvidia_gpu() {
+  local devices
+  devices=$(LC_ALL=C nvidia-smi -L 2>/dev/null) && [[ "$devices" =~ (^|$'\n')GPU[[:space:]][0-9]+: ]]
+}
+cuda_toolkit() {
+  if ! working_nvidia_gpu; then
+    warning "CUDA requires a working NVIDIA driver."
+    return 1
+  fi
+  local plan
+  plan=$(LC_ALL=C apt-get -s --no-install-recommends --no-remove install nvidia-cuda-toolkit) || return 1
+  if grep -Eq '^Inst (cuda-drivers|nvidia-(driver|open|utils|compute-utils|firmware|dkms|kernel|headless)|linux-(modules|objects|signatures)-nvidia|libnvidia-|xserver-xorg-video-nvidia)' <<< "$plan"; then
+    warning "APT requested driver changes. CUDA installation skipped."
+    return 1
+  fi
+  apt_install --no-install-recommends nvidia-cuda-toolkit && nvcc --version
+}
+verify_final() {
+  local item missing=0
+  for item in "${packages[@]}" google-chrome-stable chatgpt openlogi balena-etcher softmaker-freeoffice-2024 nordvpn-gui moonfin distroav; do
+    installed "$item" || { printf 'Missing package: %s\n' "$item"; missing=1; }
   done
-  if GPU_DEVICES=$(gpu_devices); then
-    if gpu_vendor_present 1002; then try apt_install mesa-va-drivers; fi
-    if gpu_vendor_present 8086; then try apt_install intel-media-va-driver; fi
-  fi
-}
-flatpaks() {
-  command -v flatpak >/dev/null || apt_install flatpak || return 1
-  flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo || return 1
-  local app
-  for app in "${FLATPAK_IDS[@]}" com.usebottles.bottles org.gnome.Connections; do
-    flatpak info --system "$app" >/dev/null 2>&1 || flatpak info --user "$app" >/dev/null 2>&1 || try flatpak install --user -y flathub "$app"
+  for item in "${FLATPAK_IDS[@]}" com.usebottles.bottles org.gnome.Connections; do
+    flatpak info --user "$item" >/dev/null 2>&1 || flatpak info --system "$item" >/dev/null 2>&1 || { echo "Missing Flatpak: $item"; missing=1; }
   done
+  for item in "${EXTENSIONS[@]}"; do
+    extension_installed "$item" || { echo "Missing extension: $item"; missing=1; }
+  done
+  (( missing == 0 )) && ok "Package and extension inventory complete."
 }
-nvidia() {
-  GPU_DEVICES=$(gpu_devices) || return 1
-  gpu_vendor_present 10de || { note "Nenhuma GPU NVIDIA detectada."; return 0; }
-  if ! nvidia-smi -L >/dev/null 2>&1; then
-    read -rp 'Instalar driver recomendado pelo Ubuntu? [s/N] ' ans || return 1
-    [[ ${ans,,} == s ]] || return 0
-    apt_install ubuntu-drivers-common && sudo ubuntu-drivers install || return 1
-    note "Reinicie para carregar o driver."
+run_all() {
+  update_system && apps && vendor_debs && flatpaks || return 1
+  local answer
+  if working_nvidia_gpu && read -rp 'Install optional CUDA Toolkit? [y/N] ' answer && [[ ${answer,,} == y ]]; then
+    try cuda_toolkit
   fi
-  read -rp 'Instalar o toolkit CUDA do Ubuntu? [s/N] ' ans || return 1
-  if [[ ${ans,,} == s ]]; then apt_install nvidia-cuda-toolkit; fi
-}
-cleanup_apps() {
-  local -a targets=()
-  local p
-  if installed vlc; then
-    for p in rhythmbox totem gnome-music; do installed "$p" && targets+=("$p"); done
-  fi
-  if installed softmaker-freeoffice-2024; then
-    for p in libreoffice-writer libreoffice-calc libreoffice-impress; do installed "$p" && targets+=("$p"); done
-  fi
-  if (( ${#targets[@]} )); then sudo apt-get remove "${targets[@]}"; fi
-}
-desktop() {
-  has_gui_session || { note "Abra pelo terminal do GNOME."; return 1; }
-  apply_settings
-  try gsettings set org.gnome.shell.extensions.dash-to-dock dock-position BOTTOM
-  try gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false
-  # DING draws desktop icons, including mounted volumes and personal files.
-  # Disabling it leaves the files accessible through Nautilus.
-  local extensions
-  extensions=$(gnome-extensions list) || return 1
-  if grep -Fxq 'ding@rastersoft.com' <<< "$extensions"; then
-    try gnome-extensions disable ding@rastersoft.com
-  fi
-  if grep -Fxq 'ubuntu-dock@ubuntu.com' <<< "$extensions"; then
-    try gnome-extensions enable ubuntu-dock@ubuntu.com
-  fi
-}
-vendor_deb() (
-  local package="$1" url="$2" work file
-  installed "$package" && return 0
-  work=$(mktemp -d) || return 1
-  trap 'rm -rf -- "$work"' EXIT
-  file="$work/package.deb"
-  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" &&
-    [[ $(dpkg-deb -f "$file" Package) == "$package" ]] &&
-    apt_install -y "$file" && installed "$package"
-)
-vendor_script() (
-  local package="$1" url="$2" file
-  shift 2
-  installed "$package" && return 0
-  file=$(mktemp) || return 1
-  trap 'rm -f -- "$file"' EXIT
-  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" &&
-    sudo bash "$file" "$@" && installed "$package"
-)
-distroav() {
-  local url
-  installed distroav && return 0
-  url=$(curl -fsSL https://api.github.com/repos/DistroAV/DistroAV/releases/latest |
-    python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"].lower().endswith(".deb") and any(t in a["name"].lower() for t in ("x86_64","amd64"))))') || return 1
-  vendor_deb distroav "$url"
-}
-vendor_debs() {
-  local arch
-  arch=$(dpkg --print-architecture) || return 1
-  try vendor_deb google-chrome-stable "https://dl.google.com/linux/direct/google-chrome-stable_current_${arch}.deb"
-  try vendor_deb chatgpt "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${arch}.deb"
-  try vendor_deb openlogi "https://github.com/AprilNEA/OpenLogi/releases/download/v0.8.1/openlogi-v0.8.1-linux-${arch}.deb"
-  try vendor_script softmaker-freeoffice-2024 https://softmaker.net/down/install-softmaker-freeoffice-2024.sh
-  try vendor_script nordvpn-gui https://downloads.nordcdn.com/apps/linux/install.sh -p nordvpn-gui
-  if installed nordvpn; then try sudo usermod -aG nordvpn "$(id -un)"; fi
-  try vendor_script jellyfin https://repo.jellyfin.org/install-debuntu.sh
-  try distroav
+  try install_gnome_extensions
+  try cleanup_apps
+  try desktop
+  verify_final
 }
 while true; do
-  printf '\nUbuntu Y2K %s\n1 Completo | 2 Atualizar | 3 Limpeza | 4 Apps e fornecedores\n5 Flatpaks | 6 NVIDIA/CUDA | 7 Extensões | 8 Visual | 0 Sair\n' "$SCRIPT_VERSION"
-  read -rp 'Opção: ' opt || break
-  case "$opt" in
-    1) update_system && apps && vendor_debs && flatpaks && nvidia && { try install_gnome_extensions; cleanup_apps && desktop; };;
-    2) update_system;; 3) cleanup_apps;; 4) apps && vendor_debs;; 5) flatpaks;; 6) nvidia;; 7) install_gnome_extensions;; 8) desktop;; 0) break;; *) continue;;
-  esac || warning "Etapa incompleta. Consulte $LOG_FILE"
+  cat <<'MENU'
+📁 Menu
+Option  Action
+[1]     ✅ Run EVERYTHING (recommended)
+[2]     🔄 Update system only
+[3]     🗑️ Remove bloatware only
+[4]     📦 Install APT packages only
+[5]     📦 Install Flatpaks only
+[6]     🎮 Install CUDA Toolkit only (driver must already exist)
+[7]     🧩 Install GNOME extensions only
+[8]     🎨 Apply visual settings only
+[9]     🔍 Final verification
+[r]     🔁 Reboot
+MENU
+  read -rp 'Option (Enter to exit): ' choice || break
+  case "${choice,,}" in
+    '') break ;;
+    1) run_all ;;
+    2) update_system ;;
+    3) cleanup_apps ;;
+    4) apps && vendor_debs ;;
+    5) flatpaks ;;
+    6) cuda_toolkit ;;
+    7) install_gnome_extensions ;;
+    8) desktop ;;
+    9) verify_final ;;
+    r) read -rp 'Reboot now? [y/N] ' answer && { [[ ${answer,,} != y ]] || sudo reboot; } ;;
+    *) echo 'Invalid option.' ;;
+  esac || warning "Option incomplete. See $LOG_FILE"
 done
