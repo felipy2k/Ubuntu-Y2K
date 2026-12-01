@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.01-r10"
+SCRIPT_VERSION="2026.12.01-r13"
 if [[ "${1:-}" == --version ]]; then
   printf 'Ubuntu Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -12,6 +12,7 @@ LOG_FILE=""
 start_log() {
   [[ -z "$LOG_FILE" ]] || return 0
   LOG_FILE=$(mktemp "$HOME/ubuntu-y2k-$(date +%Y%m%d-%H%M%S)-XXXXXX.log") || return 1
+  exec {original_stdout}>&1 {original_stderr}>&2
   exec > >(trap '' INT TERM; exec tee -i -a "$LOG_FILE") 2>&1
   printf 'Ubuntu Y2K %s | Log: %s\n' "$SCRIPT_VERSION" "$LOG_FILE"
 }
@@ -420,7 +421,9 @@ installed() { [[ $(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) == 'install ok
 refresh() { sudo apt-get -o APT::Update::Error-Mode=any update; }
 update_system() { refresh && sudo apt-get -o DPkg::Lock::Timeout=120 upgrade; }
 apps() {
-  refresh || return 1
+  if [[ ${1:-} != --indexes-current ]]; then
+    refresh || return 1
+  fi
   apt_install software-properties-common curl || return 1
   sudo add-apt-repository -y universe && sudo add-apt-repository -y multiverse && refresh || return 1
   local p
@@ -455,7 +458,8 @@ cleanup_apps() {
 }
 desktop() {
   has_gui_session || { note "Abra pelo terminal do GNOME."; return 1; }
-  apply_settings
+  local warnings_before=$WARN_COUNT settings_status=0
+  apply_settings || settings_status=$?
   try gsettings set org.gnome.shell.extensions.dash-to-dock dock-position BOTTOM
   try gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false
   # DING draws desktop icons, including mounted volumes and personal files.
@@ -468,6 +472,7 @@ desktop() {
   if grep -Fxq 'ubuntu-dock@ubuntu.com' <<< "$extensions"; then
     try gnome-extensions enable ubuntu-dock@ubuntu.com
   fi
+  (( settings_status == 0 && WARN_COUNT == warnings_before ))
 }
 vendor_deb() (
   local package="$1" url="$2" work file
@@ -486,16 +491,16 @@ vendor_script() (
   installed "$package" && return 0
   file=$(mktemp) || return 1
   trap 'rm -f -- "$file"' EXIT
-  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" &&
-    sudo bash "$file" "$@" && installed "$package"
+  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" || return 1
+  step "Installing $package"
+  # Let interactive vendor installers and their APT children use the original terminal.
+  if [[ -t 0 && -t ${original_stdout:-1} && -t ${original_stderr:-2} ]]; then
+    sudo bash "$file" "$@" >&"${original_stdout:-1}" 2>&"${original_stderr:-2}" || return $?
+  else
+    sudo bash "$file" "$@" || return $?
+  fi
+  installed "$package"
 )
-distroav() {
-  local url
-  installed distroav && return 0
-  url=$(curl -fsSL https://api.github.com/repos/DistroAV/DistroAV/releases/latest |
-    python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"].lower().endswith(".deb") and any(t in a["name"].lower() for t in ("x86_64","amd64"))))') || return 1
-  vendor_deb distroav "$url"
-}
 release_deb() {
   local package="$1" repo="$2" arch url
   installed "$package" && return 0
@@ -547,7 +552,7 @@ vendor_debs() {
   try vendor_script nordvpn-gui https://downloads.nordcdn.com/apps/linux/install.sh -p nordvpn-gui
   if installed nordvpn; then try sudo usermod -aG nordvpn "$(id -un)"; fi
   try release_deb moonfin Moonfin-Client/Moonfin-Core
-  try distroav
+  try release_deb distroav DistroAV/DistroAV
 }
 packages=(
     cpu-x
@@ -651,7 +656,9 @@ verify_final() {
   (( missing == 0 )) && ok "Package and extension inventory complete."
 }
 run_all() {
-  update_system && apps && vendor_debs && flatpaks || return 1
+  update_system && apps --indexes-current || return 1
+  try vendor_debs
+  try flatpaks
   local answer
   if working_nvidia_gpu && read -rp 'Install optional CUDA Toolkit? [y/N] ' answer && [[ ${answer,,} == y ]]; then
     try cuda_toolkit
@@ -663,7 +670,7 @@ run_all() {
 }
 while true; do
   cat <<'MENU'
-📁 Menu — Ubuntu Y2K r10
+📁 Menu — Ubuntu Y2K r13
 Option  Action
 [1]     ✅ Run EVERYTHING (recommended)
 [2]     🔄 Update system only
@@ -682,6 +689,7 @@ MENU
     [1-9]|r) start_log || exit 1 ;;
     *) echo 'Invalid option.'; continue ;;
   esac
+  option_warnings=$WARN_COUNT
   case "${choice,,}" in
     1) run_all ;;
     2) update_system ;;
@@ -694,5 +702,5 @@ MENU
     9) verify_final ;;
     r) read -rp 'Reboot now? [y/N] ' answer && { [[ ${answer,,} != y ]] || sudo reboot; } ;;
     *) echo 'Invalid option.' ;;
-  esac || warning "Option incomplete. See $LOG_FILE"
+  esac && (( WARN_COUNT == option_warnings )) || warning "Option incomplete. See $LOG_FILE"
 done
