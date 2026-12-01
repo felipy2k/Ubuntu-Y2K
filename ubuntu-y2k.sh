@@ -2,19 +2,19 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.11.30-r9"
+SCRIPT_VERSION="2026.12.01-r10"
 if [[ "${1:-}" == --version ]]; then
   printf 'Ubuntu Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
 fi
 
-# Setup logging — captures all output to a timestamped log file in $HOME
-LOG_FILE="$HOME/ubuntu-y2k-$(date +%Y%m%d-%H%M%S).log"
-# Keep the logger alive until the parent closes the pipe after cancellation.
-exec > >(trap '' INT TERM; exec tee -i -a "$LOG_FILE") 2>&1
-printf 'Ubuntu Y2K %s | Script: %s\nLog: %s\n' "$SCRIPT_VERSION" "$(readlink -f -- "${BASH_SOURCE[0]}")" "$LOG_FILE"
-printf 'Script SHA-256: '
-sha256sum -- "${BASH_SOURCE[0]}"
+LOG_FILE=""
+start_log() {
+  [[ -z "$LOG_FILE" ]] || return 0
+  LOG_FILE=$(mktemp "$HOME/ubuntu-y2k-$(date +%Y%m%d-%H%M%S)-XXXXXX.log") || return 1
+  exec > >(trap '' INT TERM; exec tee -i -a "$LOG_FILE") 2>&1
+  printf 'Ubuntu Y2K %s | Log: %s\n' "$SCRIPT_VERSION" "$LOG_FILE"
+}
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -663,7 +663,7 @@ run_all() {
 }
 while true; do
   cat <<'MENU'
-📁 Menu
+📁 Menu — Ubuntu Y2K r10
 Option  Action
 [1]     ✅ Run EVERYTHING (recommended)
 [2]     🔄 Update system only
@@ -676,9 +676,13 @@ Option  Action
 [9]     🔍 Final verification
 [r]     🔁 Reboot
 MENU
-  read -rp 'Option (Enter to exit): ' choice || break
+  read -rp 'Option (0 or Enter to exit): ' choice || break
   case "${choice,,}" in
-    '') break ;;
+    ''|0) break ;;
+    [1-9]|r) start_log || exit 1 ;;
+    *) echo 'Invalid option.'; continue ;;
+  esac
+  case "${choice,,}" in
     1) run_all ;;
     2) update_system ;;
     3) cleanup_apps ;;
