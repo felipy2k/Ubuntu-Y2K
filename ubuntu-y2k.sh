@@ -19,6 +19,7 @@ step()    { echo -e "  ${CYAN}→ $*${NC}"; }
 warning() { echo -e "  ${YELLOW}⚠ $*${NC}"; ((WARN_COUNT++)) || true; }
 fail()    { echo -e "${RED}✗ $*${NC}"; }
 ok()      { echo -e "  ${GREEN}✓ $*${NC}"; }
+note()    { echo -e "  ${CYAN}ℹ $*${NC}"; }   # informational — not counted as a warning
 
 # Counter to summarize warnings at the end
 WARN_COUNT=0
@@ -34,7 +35,9 @@ try() {
 
 # apt-get that waits up to 10 min for a lock held by unattended-upgrades,
 # packagekit or another apt run, instead of failing immediately.
-APT=(sudo apt-get -o DPkg::Lock::Timeout=600)
+# DEBIAN_FRONTEND is passed through `env` because sudo resets the environment,
+# so the `export` alone never reached apt (debconf could still prompt).
+APT=(sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600)
 
 # Default install flags. --no-install-recommends keeps things lean (packages
 # that need their recommends are installed without it on purpose).
@@ -224,8 +227,6 @@ FLATPAK_IDS=(
   org.telegram.desktop                    # Telegram
 
   # Entertainment / Sound / Other
-  org.jellyfin.JellyfinDesktop            # Jellyfin Desktop
-  io.github.streetpea.Chiaki4deck         # chiaki-ng (PS4/PS5 Remote Play — Sony has no Linux app)
   net.krafting.Playlifin                  # Playlifin
   com.rafaelmardojai.Blanket              # Ambient sounds
   de.haeckerfelix.Shortwave               # Internet radio
@@ -250,7 +251,7 @@ EXTENSIONS=(
 # Key apps verify_final checks for (one representative package per app).
 APT_EXPECTED=(
   google-chrome-stable firefox torbrowser-launcher vlc audacity darktable
-  handbrake easyeffects obs-studio gimp inkscape blender steam-installer
+  handbrake easyeffects obs-studio gimp inkscape blender steam-launcher
   gnome-software packagekit papirus-icon-theme timeshift dreamchess drawing
   file-roller 7zip cpu-x dialect papers qbittorrent remmina deskflow
   balena-etcher lact openlogi claude-desktop chatgpt discord nordvpn
@@ -273,22 +274,29 @@ EXTENSIONS_DISABLED=(
 show_menu() {
   clear
   echo -e "${BOLD}${BLUE}"
-  echo "╔═══════════════════════════════════════════════════════════════╗"
-  echo "║          Ubuntu 26.04 — Custom Post-Install Setup             ║"
-  echo "║          User: ${USER}                                        ║"
-  echo "╠═══════════════════════════════════════════════════════════════╣"
-  echo "║  [1] Run EVERYTHING (recommended)                            ║"
-  echo "║  [2] Update system only                                      ║"
-  echo "║  [3] Remove bloatware only                                   ║"
-  echo "║  [4] Install apps (APT, .deb, FreeOffice)                    ║"
-  echo "║  [5] Install Flatpaks only                                   ║"
-  echo "║  [6] Install CUDA Toolkit only (driver must already exist)   ║"
-  echo "║  [7] Install GNOME extensions only                           ║"
-  echo "║  [8] Apply visual settings only                              ║"
-  echo "║  [9] Final verification                                      ║"
-  echo "║  [0] Exit                                                    ║"
-  echo "║  [r] Exit and reboot the system                              ║"
-  echo "╚═══════════════════════════════════════════════════════════════╝"
+  # Every row is padded with printf to the same inner width, so the right
+  # border lines up whatever the username length is.
+  local w=62 row
+  menu_row() { printf '║  %-*s║\n' $((w - 2)) "$1"; }
+  printf '╔%s╗\n' "$(printf '═%.0s' $(seq 1 $w))"
+  menu_row "        Ubuntu 26.04 - Custom Post-Install Setup"
+  menu_row "        User: ${USER}"
+  printf '╠%s╣\n' "$(printf '═%.0s' $(seq 1 $w))"
+  for row in \
+    "[1] Run EVERYTHING (recommended)" \
+    "[2] Update system only" \
+    "[3] Remove bloatware only" \
+    "[4] Install apps (APT, .deb, FreeOffice)" \
+    "[5] Install Flatpaks only" \
+    "[6] Install CUDA Toolkit only (driver must already exist)" \
+    "[7] Install GNOME extensions only" \
+    "[8] Apply visual settings only" \
+    "[9] Final verification" \
+    "[0] Exit" \
+    "[r] Exit and reboot the system"; do
+    menu_row "$row"
+  done
+  printf '╚%s╝\n' "$(printf '═%.0s' $(seq 1 $w))"
   echo -e "${NC}"
   read -rp "  Choose an option: " CHOICE
 }
@@ -316,7 +324,7 @@ add_repos() {
   # update runs at the end of this function.
   try sudo add-apt-repository -y -n universe
   try sudo add-apt-repository -y -n multiverse
-  # Without i386, steam-installer fails with "Reached two conflicting assignments".
+  # Without i386, Steam fails with "Reached two conflicting assignments".
   try sudo dpkg --add-architecture i386
 
   # Google Chrome: installed from Google's own .deb in install_apt_packages; the
@@ -472,6 +480,8 @@ install_apt_packages() {
   # coexist even briefly, Firefox corrupts its profile on first launch.
   if command -v snap &>/dev/null && snap list firefox &>/dev/null 2>&1; then
     step "Removing Firefox snap before installing .deb (prevents profile conflict)"
+    # A running snap Firefox blocks removal — close it first.
+    pkill -f '/snap/firefox/' 2>/dev/null && sleep 3
     try sudo snap remove --purge firefox
   fi
   # The PPA pin (priority 1001, set in add_repos) selects this version.
@@ -491,7 +501,23 @@ install_apt_packages() {
     gimp inkscape blender
 
   step "Gaming"
-  try "${APT_INSTALL[@]}" steam-installer
+  # Valve's official .deb (package steam-launcher). On Linux every Steam package
+  # is a bootstrapper: the client itself (~300 MB) downloads on first launch.
+  # Installed WITH recommends so the 32-bit libraries games need come along.
+  if is_installed steam-launcher; then
+    ok "Steam already installed (skipping)."
+  else
+    local steam_dir
+    steam_dir=$(mktemp -d)
+    if curl -fsSL --max-time 300 https://repo.steampowered.com/steam/archive/stable/steam_latest.deb \
+         -o "$steam_dir/steam.deb"; then
+      try "${APT[@]}" install -y "$steam_dir/steam.deb"
+      note "Open Steam once to let it download the client (~300 MB)."
+    else
+      warning "Failed to download Steam .deb — skipping."
+    fi
+    rm -rf "$steam_dir"
+  fi
 
   step "GNOME apps"
   # Note: Ptyxis is the default terminal on Ubuntu 26.04 — no need to install gnome-terminal.
@@ -526,6 +552,9 @@ install_apt_packages() {
   step "PXPlay — PlayStation Remote Play (AppImage, license required)"
   install_pxplay
 
+  step "Moonfin — Jellyfin client (official .deb from GitHub)"
+  install_github_deb Moonfin-Client/Moonfin-Core moonfin 'Moonfin_Linux_v[0-9.]+\.deb'
+
   step "OpenLogi — Logitech HID++ config (official .deb from GitHub)"
   install_github_deb AprilNEA/OpenLogi openlogi 'openlogi-v[0-9.]+-linux-amd64\.deb'
   if is_installed openlogi; then
@@ -544,7 +573,7 @@ install_apt_packages() {
     try "${APT[@]}" install -y claude-desktop
     # Cowork also needs /dev/vhost-vsock, which only kvm group members can open.
     try sudo usermod -aG kvm "$USER"
-    warning "Log out and back in for the kvm group (Cowork) to take effect."
+    note "Log out and back in for the kvm group (Cowork) to take effect."
   else
     warning "claude-desktop not found in apt — run option [2] to add the repository, then [4]."
   fi
@@ -571,11 +600,17 @@ install_apt_packages() {
     nv_dir=$(mktemp -d)
     if curl -fsSL --max-time 30 https://downloads.nordcdn.com/apps/linux/install.sh -o "$nv_dir/install.sh"; then
       step "Running official NordVPN installer (CLI + GUI)"
-      if sh "$nv_dir/install.sh" -p nordvpn-gui; then
+      # The installer calls apt without -y and stops at "Do you want to
+      # continue? [Y/n]". Run it as root and feed it "y" answers; LC_ALL=C makes
+      # apt accept "y" (a pt-BR apt only takes "S").
+      # (< <(yes) instead of `yes |`: with pipefail, yes's SIGPIPE exit would
+      # make a successful install look like a failure.)
+      # shellcheck disable=SC2024  # stdin is just yes's output, no file permissions involved
+      if sudo env LC_ALL=C sh "$nv_dir/install.sh" -p nordvpn-gui < <(yes); then
         try sudo systemctl enable --now nordvpnd
         try sudo usermod -aG nordvpn "$USER"
         ok "NordVPN installed. Log in with: nordvpn login"
-        warning "nordvpn group membership needs logout/reboot (or: newgrp nordvpn)."
+        note "nordvpn group membership needs logout/reboot (or: newgrp nordvpn)."
       else
         warning "NordVPN installer failed."
       fi
@@ -606,7 +641,10 @@ install_freeoffice() {
     # Strip Windows CR line endings the installer sometimes ships with — they
     # break bash parsing and make the install fail silently.
     tr -d '\r' < "$fo_dir/install.sh" > "$fo_dir/install-unix.sh"
-    if sudo bash "$fo_dir/install-unix.sh"; then
+    # stdin from /dev/null + noninteractive: otherwise the apt run inside the
+    # installer touches the terminal under sudo's own pty and the kernel
+    # suspends it (state "T") right after the package is installed.
+    if sudo env DEBIAN_FRONTEND=noninteractive bash "$fo_dir/install-unix.sh" </dev/null; then
       ok "FreeOffice installed."
     else
       warning "FreeOffice installer failed."
@@ -664,7 +702,7 @@ install_cuda() {
   # Precise filter using PCI class codes:
   #   0300 = VGA, 0302 = 3D controller, 0380 = Display controller
   if ! lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -qi nvidia; then
-    warning "No NVIDIA GPU detected. Skipping CUDA installation."
+    note "No NVIDIA GPU detected — skipping CUDA."
     return
   fi
 
@@ -763,6 +801,13 @@ install_gnome_extensions() {
     export PATH="$HOME/.local/bin:$PATH"
   fi
 
+  # Ubuntu's built-in Tiling Assistant fights Tiling Shell over the same
+  # shortcuts and edge snapping — disable it in favour of Tiling Shell.
+  if gnome-extensions list 2>/dev/null | grep -q '^tiling-assistant@ubuntu.com$'; then
+    step "Disabling Ubuntu Tiling Assistant in favor of Tiling Shell"
+    try gnome-extensions disable tiling-assistant@ubuntu.com
+  fi
+
   # Ubuntu's built-in AppIndicator — disable to let the upstream version take over.
   if gnome-extensions list 2>/dev/null | grep -q '^ubuntu-appindicators@ubuntu.com$'; then
     step "Disabling Ubuntu AppIndicators in favor of upstream"
@@ -795,7 +840,6 @@ install_gnome_extensions() {
 # ─────────────────────────────────────────────
 remove_bloat() {
   info "[CLEANUP] Removing bloatware"
-  warning "Run this step AFTER installing everything to avoid dependency issues."
 
   # Backup the package list before removing anything (recovery aid)
   BACKUP_FILE="$HOME/ubuntu-y2k-packages-before-cleanup-$(date +%Y%m%d-%H%M%S).txt"
@@ -864,6 +908,8 @@ remove_bloat() {
     warning "Firefox .deb not installed (snap shim still active) — skipping snap"
     warning "removal to avoid losing the browser. Run option [4] first."
   elif command -v snap &>/dev/null && snap list firefox &>/dev/null 2>&1; then
+    # A running snap Firefox blocks removal — close it first.
+    pkill -f '/snap/firefox/' 2>/dev/null && sleep 3
     try sudo snap remove --purge firefox
   fi
 
@@ -920,7 +966,15 @@ apply_settings() {
 
   # ── Vitals extension — point to Resources (native Ubuntu 26.04 system monitor) ──
   step "Configuring Vitals monitor command → Resources"
-  try gsettings set org.gnome.shell.extensions.vitals system-monitor '/usr/bin/resources'
+  # The Vitals schema lives inside the extension folder, not in the system
+  # schema dir, so plain `gsettings` can't see it — point --schemadir at it.
+  local vitals_schemas="$HOME/.local/share/gnome-shell/extensions/Vitals@CoreCoding.com/schemas"
+  if [[ -d "$vitals_schemas" ]]; then
+    try gsettings --schemadir "$vitals_schemas" \
+      set org.gnome.shell.extensions.vitals system-monitor '/usr/bin/resources'
+  else
+    warning "Vitals not installed yet — run option [7], then [8]."
+  fi
 
   # ── Ptyxis terminal — GNOME palette + Yaru orange prompt ──
   step "Setting Ptyxis palette to GNOME"
