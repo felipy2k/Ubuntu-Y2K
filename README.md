@@ -32,7 +32,7 @@ Automates repositories, codecs, packages, Flatpaks, GNOME extensions, default ap
 | 📄 FreeOffice 2024 | ~700 MB | |
 | 🎮 Steam (Valve's official `.deb` + i386 libraries) | ~300 MB | Bootstrapper — the client downloads on first launch |
 | 🎮 Steam runtime (downloaded on first launch) | ~1.5 GB | Downloaded by Steam itself, not by APT |
-| 📦 Flatpaks (24 apps + GNOME/KDE runtimes) | ~3.6 GB | Largest single component of the install |
+| 📦 Flatpaks (25 apps + GNOME/KDE runtimes) | ~3.6 GB | Largest single component of the install |
 | 🟢 NVIDIA driver (`nvidia-driver-*` + DKMS) | ~250 MB | Only if NVIDIA GPU present |
 | 🔷 CUDA Toolkit — `nvcc`, cuBLAS, headers | ~4.0 GB | **Optional** — prompted during install |
 
@@ -100,7 +100,7 @@ bash ubuntu-y2k.sh
 | 🎮 Gaming | Steam (Valve's official .deb) |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
 | 🔧 Utilities | Timeshift, Dreamchess, lm-sensors, Deskflow, WiFiman Desktop (Ubiquiti .deb), Drawing, File Roller, 7-Zip, CPU-X, Dialect, Papers, qBittorrent, Remmina |
-| 📥 GitHub releases (.deb) | balenaEtcher, LACT (GPU control), OpenLogi (Logitech config), Moonfin (Jellyfin client) |
+| 📥 GitHub releases (.deb) | balenaEtcher, LACT (GPU control), OpenLogi (Logitech config) |
 | 🎮 GitHub release (AppImage) | PXPlay — PS4/PS5 Remote Play (license required; installed to `~/Applications` with a menu entry) |
 | 🖨️ Epson L4160 | Official Epson `.deb`s kept in this repo: ESC/P-R driver, Printer Utility, Epson Scan2 (see notes) |
 | 🔒 VPN | NordVPN (official installer) |
@@ -125,7 +125,7 @@ bash ubuntu-y2k.sh
 | 🎬 Multimedia | Shotcut, Video Trimmer, Camera Controls, Converseen |
 | 🚀 Productivity | FreeCAD, Upscayl, Exhibit, Bottles |
 | 💬 Communication | Telegram |
-| 🎶 Entertainment | Playlifin, Blanket, Shortwave, Podcasts, Color Picker, Sticky Notes, Alpaca |
+| 🎶 Entertainment | Moonfin (Jellyfin client), Playlifin, Blanket, Shortwave, Podcasts, Color Picker, Sticky Notes, Alpaca |
 
 ---
 
