@@ -54,12 +54,20 @@ install_url_deb() {
     return 0
   fi
   dir=$(mktemp -d)
+  chmod 755 "$dir"   # apt downloads as user _apt; a 700 dir triggers a notice
   if curl -fsSL --max-time 600 "$url" -o "$dir/$pkg.deb"; then
     try "${APT_INSTALL[@]}" "$dir/$pkg.deb"
   else
     warning "Failed to download $pkg — skipping."
   fi
   rm -rf "$dir"
+}
+
+# Display adapters only (PCI classes 0300 VGA, 0302 3D, 0380 display).
+# lspci honours only the LAST -d option, so `-d ::0300 -d ::0302 -d ::0380`
+# listed just class 0380 and missed almost every real GPU; filter by class here.
+list_gpus() {
+  lspci -nn 2>/dev/null | grep -E '\[03(00|02|80)\]:' || true
 }
 
 # True only if package $1 is fully installed ("ii"); `dpkg -s` would also
@@ -184,6 +192,28 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # so a long run never stops mid-way at a password prompt.
 sudo -v || { fail "sudo is required."; exit 1; }
 while true; do sudo -n true; sleep 50; kill -0 "$$" 2>/dev/null || exit; done 2>/dev/null &
+
+# No desktop pop-ups during the run. While apt upgrades libraries, apps that are
+# open (e.g. File Roller's background service) can crash; Apport then opens a
+# crash dialog and asks for the password. update-notifier also pops up notes
+# left by packages ("Steam Installer: start Steam…"). Both are paused for the
+# run; crash reports and notes created meanwhile are discarded on exit.
+# update-notifier comes back on the next login (reboot after the script anyway).
+RUN_MARKER=$(mktemp)
+APPORT_WAS_ACTIVE=0
+if systemctl is-active --quiet apport.service 2>/dev/null; then
+  APPORT_WAS_ACTIVE=1
+  sudo systemctl stop apport.service 2>/dev/null || true
+fi
+pkill -x update-notifier 2>/dev/null || true
+cleanup_run() {
+  sudo -n find /var/crash -maxdepth 1 -name '*.crash' -newer "$RUN_MARKER" -delete 2>/dev/null
+  sudo -n find /var/lib/update-notifier/user.d -maxdepth 1 -type f -newer "$RUN_MARKER" -delete 2>/dev/null
+  rm -f "$RUN_MARKER"
+  if ((APPORT_WAS_ACTIVE)); then sudo -n systemctl start apport.service 2>/dev/null; fi
+  return 0
+}
+trap cleanup_run EXIT
 
 # Detect Ubuntu version from /etc/os-release (e.g. "26.04")
 UBUNTU_VER="unknown"
@@ -409,9 +439,8 @@ install_codecs() {
   try "${APT_INSTALL[@]}" libavcodec-extra gstreamer1.0-vaapi ffmpeg
 
   step "Hardware video acceleration (VA-API/VDPAU)"
-  # PCI classes: 0300 VGA, 0302 3D controller, 0380 display controller.
   local gpus
-  gpus=$(lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null)
+  gpus=$(list_gpus)
   # Whole words only: a bare 'ati' substring matches "Corporation"/"compatible".
   if grep -qiwE 'amd|ati|radeon' <<<"$gpus"; then
     step "AMD GPU detected — installing mesa VA-API/VDPAU drivers"
@@ -453,7 +482,7 @@ install_apt_packages() {
   else
     local pf_dir
     pf_dir=$(mktemp -d)
-    if curl -fsSL --max-time 30 https://git.io/papirus-folders-install -o "$pf_dir/install.sh"; then
+    if curl -fsSL --max-time 30 https://raw.githubusercontent.com/PapirusDevelopmentTeam/papirus-folders/master/install.sh -o "$pf_dir/install.sh"; then
       try sh "$pf_dir/install.sh"
     else
       warning "Cannot reach GitHub — papirus-folders not installed (folders stay blue)."
@@ -510,6 +539,7 @@ install_apt_packages() {
   else
     local steam_dir
     steam_dir=$(mktemp -d)
+    chmod 755 "$steam_dir"
     if curl -fsSL --max-time 300 https://repo.steampowered.com/steam/archive/stable/steam_latest.deb \
          -o "$steam_dir/steam.deb"; then
       try "${APT[@]}" install -y "$steam_dir/steam.deb"
@@ -581,22 +611,31 @@ install_apt_packages() {
   #   epson-printer-utility_*_amd64.deb        (ink levels, nozzle check)
   #   epsonscan2-bundle-*.x86_64.deb.tar.gz    (Epson Scan2, extracted here)
   step "Epson L4160 — printer driver, Printer Utility, Epson Scan2"
-  local epson_tmp epson_debs=() f d
+  local epson_tmp f d scan_debs=()
   epson_tmp=$(mktemp -d)
+  chmod 755 "$epson_tmp"
   for d in "$SCRIPT_DIR" "$SCRIPT_DIR/epson"; do
     for f in "$d"/epson-*.deb "$d"/epsonscan2*.deb; do
-      [[ -f "$f" ]] && epson_debs+=("$f")
+      [[ -f "$f" ]] && cp "$f" "$epson_tmp/"
     done
     for f in "$d"/epsonscan2*.tar.gz; do
       [[ -f "$f" ]] || continue
       tar -xzf "$f" -C "$epson_tmp" || warning "Couldn't extract $(basename "$f")."
     done
   done
-  while IFS= read -r -d '' f; do epson_debs+=("$f"); done \
-    < <(find "$epson_tmp" -name '*.deb' -print0)
-  if ((${#epson_debs[@]})); then
-    echo "  → Installing: $(for f in "${epson_debs[@]}"; do basename "$f"; done | tr '\n' ' ')"
-    try "${APT_INSTALL[@]}" "${epson_debs[@]}"
+  chmod -R a+rX "$epson_tmp"
+  # Printer driver and Printer Utility: one apt call each.
+  for f in "$epson_tmp"/epson-*.deb; do
+    [[ -f "$f" ]] || continue
+    step "$(basename "$f")"
+    try "${APT_INSTALL[@]}" "$f"
+  done
+  # Epson Scan2: core + non-free plugin together (the plugin depends on core).
+  while IFS= read -r -d '' f; do scan_debs+=("$f"); done \
+    < <(find "$epson_tmp" -name 'epsonscan2*.deb' -print0)
+  if ((${#scan_debs[@]})); then
+    step "Epson Scan2 ($(( ${#scan_debs[@]} )) packages)"
+    try "${APT_INSTALL[@]}" "${scan_debs[@]}"
   fi
   rm -rf "$epson_tmp"
   # No Epson driver file in the repo → Ubuntu's build of the same ESC/P-R driver.
@@ -618,7 +657,7 @@ install_apt_packages() {
     try sudo usermod -aG kvm "$USER"
     note "Log out and back in for the kvm group (Cowork) to take effect."
   else
-    warning "claude-desktop not found in apt — run option [2] to add the repository, then [4]."
+    warning "claude-desktop not found in apt (repo not added — see the [REPOS] step above). Re-run option [4]."
   fi
 
   # ── ChatGPT — official OpenAI .deb (Linux preview) ──
@@ -742,14 +781,12 @@ install_flatpaks() {
 install_cuda() {
   info "[CUDA] CUDA Toolkit installation"
 
-  # Precise filter using PCI class codes:
-  #   0300 = VGA, 0302 = 3D controller, 0380 = Display controller
-  if ! lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -qi nvidia; then
+  if ! list_gpus | grep -qi nvidia; then
     note "No NVIDIA GPU detected — skipping CUDA."
     return
   fi
 
-  GPU_INFO="$(lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -i nvidia | head -1)"
+  GPU_INFO="$(list_gpus | grep -i nvidia | head -1)"
   ok "NVIDIA GPU detected: $GPU_INFO"
 
   # Driver presence check — CUDA Toolkit needs the proprietary driver to be
@@ -1009,12 +1046,13 @@ apply_settings() {
 
   # ── Vitals extension — point to Resources (native Ubuntu 26.04 system monitor) ──
   step "Configuring Vitals monitor command → Resources"
+  # Key 'monitor-cmd' (Vitals splits it on spaces and spawns it).
   # The Vitals schema lives inside the extension folder, not in the system
   # schema dir, so plain `gsettings` can't see it — point --schemadir at it.
   local vitals_schemas="$HOME/.local/share/gnome-shell/extensions/Vitals@CoreCoding.com/schemas"
   if [[ -d "$vitals_schemas" ]]; then
     try gsettings --schemadir "$vitals_schemas" \
-      set org.gnome.shell.extensions.vitals system-monitor '/usr/bin/resources'
+      set org.gnome.shell.extensions.vitals monitor-cmd 'resources'
   else
     warning "Vitals not installed yet — run option [7], then [8]."
   fi
@@ -1078,7 +1116,7 @@ apply_settings() {
   mkdir -p "$HOME/.local/share/applications"
   if [[ -f "$DESKTOP_SRC" ]]; then
     cp "$DESKTOP_SRC" "$DESKTOP_DEST"
-    sed -i '/^Exec=\/usr\/bin\/google-chrome-stable/ s|%U|--ozone-platform=wayland --enable-features=TouchpadOverscrollHistoryNavigation %U|g' "$DESKTOP_DEST"
+    sed -i 's|^Exec=/usr/bin/google-chrome-stable|& --ozone-platform=wayland --enable-features=TouchpadOverscrollHistoryNavigation|' "$DESKTOP_DEST"
     ok "Chrome configured for Wayland and touchpad gestures."
   else
     warning "google-chrome.desktop not found — Chrome may not be installed yet. Re-run option [8] after installing Chrome."
@@ -1218,14 +1256,14 @@ verify_final() {
   if is_installed epson-inkjet-printer-escpr || is_installed printer-driver-escpr; then
     ok "ESC/P-R printer driver installed."
   else warning "ESC/P-R printer driver not installed."; fi
-  is_installed epson-printer-utility && ok "Epson Printer Utility installed." \
-    || warning "Epson Printer Utility not installed (file missing from the repo?)."
-  is_installed epsonscan2 && ok "Epson Scan2 installed." \
-    || warning "Epson Scan2 not installed (add epsonscan2-bundle-*.tar.gz to the repo)."
+  if is_installed epson-printer-utility; then ok "Epson Printer Utility installed."
+  else warning "Epson Printer Utility not installed (file missing from the repo?)."; fi
+  if is_installed epsonscan2; then ok "Epson Scan2 installed."
+  else warning "Epson Scan2 not installed (add its .deb files to the repo)."; fi
 
   echo
   echo -e "${BOLD}── NVIDIA GPU ──${NC}"
-  if lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -qi nvidia; then
+  if list_gpus | grep -qi nvidia; then
     if dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -qE '^nvidia-driver-[0-9]+$|^nvidia-dkms-[0-9]+$'; then
       ok "NVIDIA driver installed."
       nvidia-smi 2>/dev/null | head -4 || warning "nvidia-smi not available (reboot to load the module)."
@@ -1320,7 +1358,7 @@ while true; do
     8) apply_settings ;;
     9) verify_final ;;
     0) echo "Exiting."; exit 0 ;;
-    r|R) echo "Rebooting..."; sudo reboot ;;
+    r|R) echo "Rebooting..."; cleanup_run; sudo reboot; exit 0 ;;
     *) warning "Invalid option." ;;
   esac
 
