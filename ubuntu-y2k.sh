@@ -178,6 +178,7 @@ fi
 
 # Fallback for $USER — with `set -u` an unset USER (some non-login shells) would abort.
 USER="${USER:-$(whoami)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Ask for the sudo password once, then keep the ticket alive in the background
 # so a long run never stops mid-way at a password prompt.
@@ -254,7 +255,7 @@ APT_EXPECTED=(
   handbrake easyeffects obs-studio gimp inkscape blender steam-launcher
   gnome-software packagekit papirus-icon-theme timeshift dreamchess drawing
   file-roller 7zip cpu-x dialect papers qbittorrent remmina deskflow
-  balena-etcher lact openlogi claude-desktop chatgpt discord nordvpn
+  balena-etcher lact openlogi wifiman-desktop claude-desktop chatgpt discord nordvpn
   softmaker-freeoffice-2024 ubuntu-restricted-extras libavcodec-extra
 )
 
@@ -559,6 +560,48 @@ install_apt_packages() {
   install_github_deb AprilNEA/OpenLogi openlogi 'openlogi-v[0-9.]+-linux-amd64\.deb'
   if is_installed openlogi; then
     try systemctl --user enable --now openlogi-agent.service
+  fi
+
+  step "WiFiman Desktop (Ubiquiti — official .deb)"
+  # The download page embeds the versioned .deb link; fall back to the last
+  # known version if the page layout changes.
+  local wifiman_url
+  wifiman_url=$(curl -fsSL --max-time 30 https://ui.com/download/app/wifiman-desktop 2>/dev/null \
+    | sed 's#\\/#/#g' \
+    | grep -oE 'https://desktop\.wifiman\.com/wifiman-desktop-[0-9.]+-amd64\.deb' \
+    | sort -uV | tail -n1)
+  [[ -n "$wifiman_url" ]] || wifiman_url="https://desktop.wifiman.com/wifiman-desktop-1.1.3-amd64.deb"
+  install_url_deb wifiman-desktop "$wifiman_url"
+
+  # ── Epson L4160 ──
+  # Epson's download links change every few weeks, so the official files are
+  # kept in the repo (root or ./epson/), as downloaded from Epson's Download
+  # Center (Linux Deb x64):
+  #   epson-inkjet-printer-escpr_*_amd64.deb   (printer driver)
+  #   epson-printer-utility_*_amd64.deb        (ink levels, nozzle check)
+  #   epsonscan2-bundle-*.x86_64.deb.tar.gz    (Epson Scan2, extracted here)
+  step "Epson L4160 — printer driver, Printer Utility, Epson Scan2"
+  local epson_tmp epson_debs=() f d
+  epson_tmp=$(mktemp -d)
+  for d in "$SCRIPT_DIR" "$SCRIPT_DIR/epson"; do
+    for f in "$d"/epson-*.deb "$d"/epsonscan2*.deb; do
+      [[ -f "$f" ]] && epson_debs+=("$f")
+    done
+    for f in "$d"/epsonscan2*.tar.gz; do
+      [[ -f "$f" ]] || continue
+      tar -xzf "$f" -C "$epson_tmp" || warning "Couldn't extract $(basename "$f")."
+    done
+  done
+  while IFS= read -r -d '' f; do epson_debs+=("$f"); done \
+    < <(find "$epson_tmp" -name '*.deb' -print0)
+  if ((${#epson_debs[@]})); then
+    echo "  → Installing: $(for f in "${epson_debs[@]}"; do basename "$f"; done | tr '\n' ' ')"
+    try "${APT_INSTALL[@]}" "${epson_debs[@]}"
+  fi
+  rm -rf "$epson_tmp"
+  # No Epson driver file in the repo → Ubuntu's build of the same ESC/P-R driver.
+  if ! is_installed epson-inkjet-printer-escpr; then
+    try "${APT_INSTALL[@]}" printer-driver-escpr
   fi
 
   step "Deskflow (share mouse/keyboard across computers — Wayland native)"
@@ -1041,6 +1084,29 @@ apply_settings() {
     warning "google-chrome.desktop not found — Chrome may not be installed yet. Re-run option [8] after installing Chrome."
   fi
 
+  # ── Tiling Shell — import custom layouts exported from Tiling Shell ──
+  # Tiling Shell keeps its layouts as a JSON string in the 'layouts-json' key;
+  # its export file is that same JSON array. Like Vitals, the schema lives in
+  # the extension folder, so --schemadir is required.
+  step "Importing Tiling Shell layouts from the repo"
+  local ts_schemas="$HOME/.local/share/gnome-shell/extensions/tilingshell@ferrarodomenico.com/schemas"
+  local ts_json
+  if [[ ! -d "$ts_schemas" ]]; then
+    warning "Tiling Shell not installed yet — run option [7], then [8]."
+  elif ! gsettings --schemadir "$ts_schemas" list-keys org.gnome.shell.extensions.tilingshell 2>/dev/null \
+         | grep -qx 'layouts-json'; then
+    warning "This Tiling Shell version has no 'layouts-json' key — import the layouts manually in its settings."
+  elif ts_json=$(curl -fsSL --max-time 30 \
+         https://raw.githubusercontent.com/felipy2k/Ubuntu-Y2K/main/tilingshell-layouts.json) \
+       && python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list) and all("id" in l and "tiles" in l for l in d)' <<<"$ts_json" 2>/dev/null; then
+    # Compact the JSON to one line before storing it as a string value.
+    ts_json=$(python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin), separators=(",",":")))' <<<"$ts_json")
+    try gsettings --schemadir "$ts_schemas" set org.gnome.shell.extensions.tilingshell layouts-json "$ts_json"
+    ok "Tiling Shell layouts imported."
+  else
+    warning "Couldn't download a valid tilingshell-layouts.json — layouts not imported."
+  fi
+
   # ── Wallpaper ──
   step "Downloading and applying wallpaper"
   WALLPAPER_URL="https://raw.githubusercontent.com/felipy2k/Ubuntu-Y2K/main/Y2K_Wallpaper.jpeg"
@@ -1146,6 +1212,16 @@ verify_final() {
   else
     warning "PXPlay not installed."
   fi
+
+  echo
+  echo -e "${BOLD}── Epson L4160 ──${NC}"
+  if is_installed epson-inkjet-printer-escpr || is_installed printer-driver-escpr; then
+    ok "ESC/P-R printer driver installed."
+  else warning "ESC/P-R printer driver not installed."; fi
+  is_installed epson-printer-utility && ok "Epson Printer Utility installed." \
+    || warning "Epson Printer Utility not installed (file missing from the repo?)."
+  is_installed epsonscan2 && ok "Epson Scan2 installed." \
+    || warning "Epson Scan2 not installed (add epsonscan2-bundle-*.tar.gz to the repo)."
 
   echo
   echo -e "${BOLD}── NVIDIA GPU ──${NC}"
