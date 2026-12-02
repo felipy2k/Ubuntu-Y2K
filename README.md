@@ -27,7 +27,7 @@ Automates repositories, codecs, packages, Flatpaks, GNOME extensions, default ap
 | 🎬 Multimedia (VLC, Audacity, Darktable, HandBrake, EasyEffects, OBS) | ~200 MB | |
 | 🎨 Graphics / 3D (GIMP + Inkscape + Blender) | ~200 MB | |
 | 🖥️ GNOME apps + Utilities (incl. Remmina, qBittorrent, Papers, CPU-X, Dialect) | ~330 MB | |
-| 💿 balenaEtcher + LACT + OpenLogi (GitHub .deb) | ~420 MB | Etcher is Electron-based (~380 MB) |
+| 💿 balenaEtcher + LACT + OpenLogi + WiFiman (.deb) | ~550 MB | Etcher is Electron-based (~380 MB) |
 | 🖼️ Papirus icon theme | ~195 MB | Large — hundreds of icon variants |
 | 📄 FreeOffice 2024 | ~700 MB | |
 | 🎮 Steam (Valve's official `.deb` + i386 libraries) | ~300 MB | Bootstrapper — the client downloads on first launch |
@@ -99,9 +99,10 @@ bash ubuntu-y2k.sh
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam (Valve's official .deb) |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
-| 🔧 Utilities | Timeshift, Dreamchess, lm-sensors, Deskflow, Drawing, File Roller, 7-Zip, CPU-X, Dialect, Papers, qBittorrent, Remmina |
+| 🔧 Utilities | Timeshift, Dreamchess, lm-sensors, Deskflow, WiFiman Desktop (Ubiquiti .deb), Drawing, File Roller, 7-Zip, CPU-X, Dialect, Papers, qBittorrent, Remmina |
 | 📥 GitHub releases (.deb) | balenaEtcher, LACT (GPU control), OpenLogi (Logitech config), Moonfin (Jellyfin client) |
 | 🎮 GitHub release (AppImage) | PXPlay — PS4/PS5 Remote Play (license required; installed to `~/Applications` with a menu entry) |
+| 🖨️ Epson L4160 | Official Epson `.deb`s kept in this repo: ESC/P-R driver, Printer Utility, Epson Scan2 (see notes) |
 | 🔒 VPN | NordVPN (official installer) |
 | 📄 Office | FreeOffice 2024 (replaces LibreOffice) |
 
@@ -141,7 +142,7 @@ Installed via `gnome-extensions-cli`:
 | Caffeine | Prevent automatic suspend |
 | Clipboard Indicator | Clipboard history manager |
 | GSConnect | KDE Connect integration for GNOME (installed, disabled by default) |
-| Tiling Shell | Window tiling manager |
+| Tiling Shell | Window tiling manager — custom layouts imported from [`tilingshell-layouts.json`](tilingshell-layouts.json) |
 | Vitals | CPU / RAM / temp / network monitor in the top bar (opens Resources on click) |
 
 ---
@@ -152,6 +153,7 @@ Installed via `gnome-extensions-cli`:
 - 🖼️ Papirus icon theme with **Yaru folder colour** (Ubuntu orange)
 - 🌌 Custom wallpaper (hosted in this repo — preview below)
 - 🪟 Minimize + Maximize title bar buttons
+- 🧱 Tiling Shell custom layouts imported from `tilingshell-layouts.json` in this repo (Ubuntu's built-in Tiling Assistant is disabled to avoid conflicts)
 - 🏠 Home icon hidden from desktop
 - 🞋 Ubuntu Dock → bottom, centered, floating (not extended)
 - 📌 Dock shortcuts: Chrome · Files · Text Editor · Terminal · Calculator
@@ -203,6 +205,14 @@ The `sudo` password is asked once at start and kept alive for the whole run. If 
 
 **Cowork & group changes**  
 Claude Desktop's Cowork needs the `kvm` group and NordVPN the `nordvpn` group — both take effect after logging out and back in.
+
+**Epson L4160 drivers**  
+Epson's download links change every few weeks, so the official files from the [Epson Download Center](https://download-center.epson.com/) (L4160 Series → *Linux Deb (x64)*) are kept in this repo, in the root or in `epson/`:
+- `epson-inkjet-printer-escpr_*_amd64.deb` — printer driver (if missing, Ubuntu's `printer-driver-escpr` is used)
+- `epson-printer-utility_*_amd64.deb` — ink levels, nozzle check, head cleaning
+- `epsonscan2-bundle-*.x86_64.deb.tar.gz` — Epson Scan2 (the bundle is extracted automatically)
+
+To update, just replace the files — any version is picked up.
 
 **Firefox .deb vs snap**  
 The Mozilla Team PPA is added with `Pin-Priority: 1001` to ensure the `.deb` always wins over Ubuntu's transitional snap shim, including future `apt upgrade` runs.
