@@ -286,7 +286,7 @@ APT_EXPECTED=(
   handbrake easyeffects obs-studio gimp inkscape blender steam-launcher
   gnome-software packagekit papirus-icon-theme timeshift dreamchess drawing
   file-roller 7zip cpu-x dialect papers qbittorrent remmina deskflow
-  balena-etcher lact openlogi wifiman-desktop claude-desktop chatgpt discord nordvpn
+  balena-etcher lact openlogi claude-desktop chatgpt discord nordvpn
   softmaker-freeoffice-2024 ubuntu-restricted-extras libavcodec-extra
 )
 
@@ -589,17 +589,6 @@ install_apt_packages() {
   if is_installed openlogi; then
     try systemctl --user enable --now openlogi-agent.service
   fi
-
-  step "WiFiman Desktop (Ubiquiti — official .deb)"
-  # The download page embeds the versioned .deb link; fall back to the last
-  # known version if the page layout changes.
-  local wifiman_url
-  wifiman_url=$(curl -fsSL --max-time 30 https://ui.com/download/app/wifiman-desktop 2>/dev/null \
-    | sed 's#\\/#/#g' \
-    | grep -oE 'https://desktop\.wifiman\.com/wifiman-desktop-[0-9.]+-amd64\.deb' \
-    | sort -uV | tail -n1)
-  [[ -n "$wifiman_url" ]] || wifiman_url="https://desktop.wifiman.com/wifiman-desktop-1.1.3-amd64.deb"
-  install_url_deb wifiman-desktop "$wifiman_url"
 
   # ── Epson L4160 ──
   # Epson's download links change every few weeks, so the official files are
