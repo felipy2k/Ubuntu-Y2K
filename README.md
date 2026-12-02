@@ -27,7 +27,7 @@ Automates repositories, codecs, packages, Flatpaks, GNOME extensions, default ap
 | 🎬 Multimedia (VLC, Audacity, Darktable, HandBrake, EasyEffects, OBS) | ~200 MB | |
 | 🎨 Graphics / 3D (GIMP + Inkscape + Blender) | ~200 MB | |
 | 🖥️ GNOME apps + Utilities (incl. Remmina, qBittorrent, Papers, CPU-X, Dialect) | ~330 MB | |
-| 💿 balenaEtcher + LACT + OpenLogi + WiFiman (.deb) | ~550 MB | Etcher is Electron-based (~380 MB) |
+| 💿 balenaEtcher + LACT + OpenLogi (GitHub .deb) | ~420 MB | Etcher is Electron-based (~380 MB) |
 | 🖼️ Papirus icon theme | ~195 MB | Large — hundreds of icon variants |
 | 📄 FreeOffice 2024 | ~700 MB | |
 | 🎮 Steam (Valve's official `.deb` + i386 libraries) | ~300 MB | Bootstrapper — the client downloads on first launch |
@@ -99,7 +99,7 @@ bash ubuntu-y2k.sh
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
 | 🎮 Gaming | Steam (Valve's official .deb) |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
-| 🔧 Utilities | Timeshift, Dreamchess, lm-sensors, Deskflow, WiFiman Desktop (Ubiquiti .deb), Drawing, File Roller, 7-Zip, CPU-X, Dialect, Papers, qBittorrent, Remmina |
+| 🔧 Utilities | Timeshift, Dreamchess, lm-sensors, Deskflow, Drawing, File Roller, 7-Zip, CPU-X, Dialect, Papers, qBittorrent, Remmina |
 | 📥 GitHub releases (.deb) | balenaEtcher, LACT (GPU control), OpenLogi (Logitech config) |
 | 🎮 GitHub release (AppImage) | PXPlay — PS4/PS5 Remote Play (license required; installed to `~/Applications` with a menu entry) |
 | 🖨️ Epson L4160 | Official Epson `.deb`s kept in this repo: ESC/P-R driver, Printer Utility, Epson Scan2 (see notes) |
