@@ -2,32 +2,20 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.01-r13"
-if [[ "${1:-}" == --version ]]; then
-  printf 'Ubuntu Y2K %s\n' "$SCRIPT_VERSION"
-  exit 0
-fi
-
-LOG_FILE=""
-start_log() {
-  [[ -z "$LOG_FILE" ]] || return 0
-  LOG_FILE=$(mktemp "$HOME/ubuntu-y2k-$(date +%Y%m%d-%H%M%S)-XXXXXX.log") || return 1
-  exec {original_stdout}>&1 {original_stderr}>&2
-  exec > >(trap '' INT TERM; exec tee -i -a "$LOG_FILE") 2>&1
-  printf 'Ubuntu Y2K %s | Log: %s\n' "$SCRIPT_VERSION" "$LOG_FILE"
-}
+# Setup logging — captures all output to a timestamped log file in $HOME
+LOG_FILE="$HOME/ubuntu-y2k-$(date +%Y%m%d-%H%M%S).log"
+exec > >(tee -a "$LOG_FILE") 2>&1
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
 GREEN='\033[0;32m'
 CYAN='\033[0;36m'
-BLUE='\033[1;94m'
+BLUE='\033[0;34m'
 BOLD='\033[1m'
 NC='\033[0m'
 
 info()    { echo -e "\n${GREEN}▶ $*${NC}"; }
 step()    { echo -e "  ${CYAN}→ $*${NC}"; }
-note()    { echo -e "  ${CYAN}ℹ $*${NC}"; }
 warning() { echo -e "  ${YELLOW}⚠ $*${NC}"; ((WARN_COUNT++)) || true; }
 fail()    { echo -e "${RED}✗ $*${NC}"; }
 ok()      { echo -e "  ${GREEN}✓ $*${NC}"; }
@@ -35,70 +23,149 @@ ok()      { echo -e "  ${GREEN}✓ $*${NC}"; }
 # Counter to summarize warnings at the end
 WARN_COUNT=0
 
-# Robust try() — runs a command, logs a warning if it fails, and always
-# returns 0 for ordinary failures. Cancellation (130/143) stops the script.
-# NOTE: the script intentionally does NOT use `set -e`. The previous local
-# `set +e / set -e` toggle was removed because it left `-e` ENABLED after
-# every try() call, which could silently abort the script on the next
-# unguarded command. With no global `-e`, the toggle was unnecessary.
+# Run a command; on failure log a warning and carry on. Always returns 0.
+# (Does not touch errexit — the script deliberately runs without `set -e`.)
 try() {
-  "$@"
-  local rc=$?
-  case "$rc" in
-    130) handle_signal INT 130 ;;
-    143) handle_signal TERM 143 ;;
-  esac
-  if [[ $rc -ne 0 ]]; then
-    warning "Failed (exit $rc), continuing: $*"
-  fi
+  local rc=0
+  "$@" || rc=$?
+  ((rc == 0)) || warning "Failed (exit $rc), continuing: $*"
   return 0
 }
 
-# ─────────────────────────────────────────────
-# SUDO KEEPALIVE
-# Validate sudo once and keep the timestamp fresh in the background so long
-# install steps never pause to ask for the password again. Started lazily,
-# only when a privileged action is actually chosen.
-# ─────────────────────────────────────────────
-SUDO_KEEPALIVE_PID=""
-ensure_sudo() {
-  if ! sudo -v; then
-    fail "sudo authentication failed."
-    return 1
+# apt-get that waits up to 10 min for a lock held by unattended-upgrades,
+# packagekit or another apt run, instead of failing immediately.
+APT=(sudo apt-get -o DPkg::Lock::Timeout=600)
+
+# Default install flags. --no-install-recommends keeps things lean (packages
+# that need their recommends are installed without it on purpose).
+# --allow-downgrades lets the Mozilla PPA .deb replace the Firefox snap shim,
+# whose '1:' epoch makes its version look higher.
+APT_INSTALL=("${APT[@]}" install -y --no-install-recommends --allow-downgrades)
+
+# Download $2 to a temp dir and install it as package $1 with apt (which
+# resolves dependencies). Skips if $1 is already installed.
+install_url_deb() {
+  local pkg="$1" url="$2" dir
+  if is_installed "$pkg"; then
+    ok "$pkg already installed (skipping)."
+    return 0
   fi
-  if [[ -z "$SUDO_KEEPALIVE_PID" ]]; then
-    ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) &>/dev/null &
-    SUDO_KEEPALIVE_PID=$!
+  dir=$(mktemp -d)
+  if curl -fsSL --max-time 600 "$url" -o "$dir/$pkg.deb"; then
+    try "${APT_INSTALL[@]}" "$dir/$pkg.deb"
+  else
+    warning "Failed to download $pkg — skipping."
   fi
-  return 0
+  rm -rf "$dir"
 }
 
-cleanup() {
-  [[ -n "${SUDO_KEEPALIVE_PID:-}" ]] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null
-  return 0
+# True only if package $1 is fully installed ("ii"); `dpkg -s` would also
+# succeed for a removed package that left its config files behind ("rc").
+is_installed() {
+  [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" == "ii " ]]
 }
-handle_signal() {
-  local signal="$1" status="$2"
-  # A second Ctrl+C must not interrupt cancellation reporting or EXIT cleanup.
-  trap '' INT TERM
-  printf '\nInstallation cancelled (%s). No further stages will run. Log: %s\n' "$signal" "$LOG_FILE" >&2
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'handle_signal INT 130' INT
-trap 'handle_signal TERM 143' TERM
 
-# ─────────────────────────────────────────────
-# GRAPHICAL SESSION DETECTION
-# gsettings, dconf and `gext enable` all require a running user D-Bus session.
-# Running over SSH or a bare TTY would otherwise produce a flood of confusing
-# errors, so the visual steps are skipped (with a clear message) in that case.
-# ─────────────────────────────────────────────
-has_gui_session() {
-  local desktop="${XDG_CURRENT_DESKTOP:-}"
-  [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] &&
-    [[ "${desktop,,}" == *gnome* ]] &&
-    { [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || [[ -S "/run/user/${UID}/bus" ]]; }
+# Purge packages, silently skipping those not installed.
+# apt-get purge aborts the whole transaction on a single missing package, so
+# we filter the list to only what's actually installed first.
+# Supports glob patterns (e.g. 'libreoffice*', 'transmission-*').
+purge_if_installed() {
+  local pkgs
+  # dpkg-query expands globs and filters to actually-installed packages.
+  pkgs=$(dpkg-query -W -f='${Package}\n' "$@" 2>/dev/null || true)
+  if [[ -n "$pkgs" ]]; then
+    # shellcheck disable=SC2086  # we want word-splitting here
+    try "${APT[@]}" purge -y $pkgs
+  fi
+}
+
+# Print the download path (/owner/repo/releases/download/tag/file) of the
+# latest-release asset whose file name matches the ERE $2. Prints nothing and
+# returns 1 if GitHub can't be reached or no asset matches.
+# Reads the release page HTML instead of the GitHub API, which rate-limits
+# anonymous requests (60/h) and would fail on shared networks.
+github_latest_asset() {
+  local repo="$1" pattern="$2" url tag
+  url=$(curl -fsSL --max-time 20 -o /dev/null -w '%{url_effective}' \
+        "https://github.com/$repo/releases/latest" 2>/dev/null) || return 1
+  # On a failed redirect url_effective is the original URL, not a /tag/ URL.
+  [[ "$url" == */releases/tag/* ]] || return 1
+  tag="${url##*/tag/}"
+  curl -fsSL --max-time 30 "https://github.com/$repo/releases/expanded_assets/$tag" 2>/dev/null \
+    | grep -oE "/$repo/releases/download/[^\"]+" | grep -E "/${pattern}\$" | head -1 | grep .
+}
+
+# Install the .deb asset of a GitHub project's latest release.
+#   $1 = owner/repo   $2 = package name (skip if installed)   $3 = ERE for the asset file name
+install_github_deb() {
+  local repo="$1" pkg="$2" pattern="$3" asset
+  if is_installed "$pkg"; then
+    ok "$pkg already installed (skipping)."
+    return 0
+  fi
+  if ! asset=$(github_latest_asset "$repo" "$pattern"); then
+    warning "Couldn't find a .deb for $pkg on github.com/$repo — skipping."
+    return 0
+  fi
+  install_url_deb "$pkg" "https://github.com$asset"
+}
+
+# PXPlay (PlayStation Remote Play) — Linux builds are AppImage only, no .deb.
+# Installs the full (non-Demo) AppImage to ~/Applications and adds a menu entry.
+# The license key is entered inside the app on first launch.
+install_pxplay() {
+  local repo="streamingdv/PSPlay-Application-Hosting"
+  local appdir="$HOME/Applications" appimg="$HOME/Applications/PXPlay.AppImage"
+  local desktop="$HOME/.local/share/applications/pxplay.desktop"
+  local icondir="$HOME/.local/share/icons" icon="applications-games" asset tmp
+
+  if [[ -f "$appimg" ]]; then
+    ok "PXPlay already in ~/Applications (delete PXPlay.AppImage to reinstall)."
+    return 0
+  fi
+
+  # AppImages need FUSE 2 at runtime; Ubuntu 24.04+ ships it as libfuse2t64.
+  if apt-cache show libfuse2t64 &>/dev/null; then
+    try "${APT_INSTALL[@]}" libfuse2t64
+  else
+    try "${APT_INSTALL[@]}" libfuse2
+  fi
+
+  # 'PXPlay_Linux_v' excludes the 'PXPlay_Linux_Demo_v' build on purpose.
+  if ! asset=$(github_latest_asset "$repo" 'PXPlay_Linux_v[0-9.]+\.AppImage'); then
+    warning "Couldn't find the PXPlay AppImage on github.com/$repo — skipping."
+    return 0
+  fi
+
+  mkdir -p "$appdir" "$icondir" "${desktop%/*}"
+  if ! curl -fsSL --max-time 600 "https://github.com$asset" -o "$appimg.part"; then
+    warning "Failed to download ${asset##*/}."
+    rm -f "$appimg.part"
+    return 0
+  fi
+  mv "$appimg.part" "$appimg"
+  chmod +x "$appimg"
+
+  # Pull the AppImage's own icon (.DirIcon); extraction doesn't need FUSE.
+  tmp=$(mktemp -d)
+  if (cd "$tmp" && "$appimg" --appimage-extract .DirIcon >/dev/null 2>&1) \
+     && [[ -s "$tmp/squashfs-root/.DirIcon" ]]; then
+    cp -L "$tmp/squashfs-root/.DirIcon" "$icondir/pxplay.png" && icon="$icondir/pxplay.png"
+  fi
+  rm -rf "$tmp"
+
+  cat > "$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=PXPlay
+Comment=PlayStation Remote Play
+Exec="$appimg" %U
+Icon=$icon
+Terminal=false
+Categories=Game;
+EOF
+  update-desktop-database "${desktop%/*}" 2>/dev/null || true
+  ok "PXPlay installed (${asset##*/}). Enter your license key on first launch."
 }
 
 if [[ "$EUID" -eq 0 ]]; then
@@ -106,219 +173,744 @@ if [[ "$EUID" -eq 0 ]]; then
   exit 1
 fi
 
-. /etc/os-release
-[[ "$ID" == ubuntu && ( "$VERSION_ID" == 26.04 || "$VERSION_ID" == 26.10 ) ]] || { fail "Requer Ubuntu 26.04 ou 26.10."; exit 1; }
-gpu_devices_from_sysfs() {
-  local path class vendor device seen=0
-  local -a records=()
-  for path in /sys/bus/pci/devices/*; do
-    [[ -d "$path" ]] || continue
-    read -r class < "$path/class" || return 1
-    seen=1
-    [[ "${class,,}" == 0x03* ]] || continue
-    read -r vendor < "$path/vendor" || return 1
-    read -r device < "$path/device" || return 1
-    records+=("${path##*/} ${class:2:4}: ${vendor:2}:${device:2}")
-  done
-  [[ "$seen" -eq 1 ]] || return 1
-  if [[ ${#records[@]} -gt 0 ]]; then
-    printf '%s\n' "${records[@],,}"
-  fi
-  return 0
-}
+# Fallback for $USER — with `set -u` an unset USER (some non-login shells) would abort.
+USER="${USER:-$(whoami)}"
 
-gpu_devices() {
-  local devices
-  if command -v lspci >/dev/null && devices=$(LC_ALL=C lspci -Dn); then
-    awk '$2 ~ /^03[[:xdigit:]][[:xdigit:]]:$/ {print tolower($0)}' <<< "$devices"
-    return 0
-  fi
-  # PCI sysfs does not require pciutils or an installed NVIDIA driver.
-  gpu_devices_from_sysfs
-}
+# Ask for the sudo password once, then keep the ticket alive in the background
+# so a long run never stops mid-way at a password prompt.
+sudo -v || { fail "sudo is required."; exit 1; }
+while true; do sudo -n true; sleep 50; kill -0 "$$" 2>/dev/null || exit; done 2>/dev/null &
 
-gpu_vendor_present() {
-  awk -v vendor="$1" '$3 ~ ("^" vendor ":") {found=1} END {exit !found}' <<< "$GPU_DEVICES"
-}
+# Detect Ubuntu version from /etc/os-release (e.g. "26.04")
+UBUNTU_VER="unknown"
+if [[ -r /etc/os-release ]]; then
+  # shellcheck disable=SC1091
+  UBUNTU_VER="$(. /etc/os-release && echo "${VERSION_ID:-unknown}")"
+fi
 
+# Non-interactive frontend so apt doesn't prompt during the run
+export DEBIAN_FRONTEND=noninteractive
+
+
+# ─────────────────────────────────────────────
+# APP LISTS — shared by the install steps and verify_final
+# ─────────────────────────────────────────────
 FLATPAK_IDS=(
-    io.github.bytezz.IPLookup
-    # System utilities
-    com.mattjakeman.ExtensionManager        # GNOME Extension Manager
-    net.nokyan.Resources                    # Resource monitor
-    com.github.tchx84.Flatseal              # Flatpak permissions manager
-    com.github.ADBeveridge.Raider           # File Shredder
-    org.localsend.localsend_app             # LocalSend (LAN file sharing)
-    io.gitlab.adhami3310.Converter          # Switcheroo (image format converter)
-    io.podman_desktop.PodmanDesktop         # Podman Desktop (container management)
+  # System utilities
+  com.mattjakeman.ExtensionManager        # GNOME Extension Manager
+  com.github.tchx84.Flatseal              # Flatpak permissions manager
+  it.mijorus.gearlever                    # Gear Lever (AppImage manager)
+  io.github.bytezz.IPLookup               # IP Lookup
+  com.github.ADBeveridge.Raider           # File Shredder
+  org.localsend.localsend_app             # LocalSend (LAN file sharing)
+  io.gitlab.adhami3310.Converter          # Switcheroo (image format converter)
+  io.podman_desktop.PodmanDesktop         # Podman Desktop (container management)
+  # NOTE: Resources (net.nokyan.Resources) is NOT installed via Flatpak —
+  # Ubuntu 26.04 ships Resources natively as the default system monitor.
 
-    it.mijorus.gearlever                    # AppImage manager
+  # Multimedia
+  org.shotcut.Shotcut                     # Video editor
+  org.gnome.gitlab.YaLTeR.VideoTrimmer    # Video trimmer
+  hu.irl.cameractrls                      # Camera controls
+  net.fasterland.converseen               # Batch image converter
 
-    # Multimedia
-    org.shotcut.Shotcut                     # Video editor
-    org.gnome.gitlab.YaLTeR.VideoTrimmer    # Video trimmer
-    net.fasterland.converseen               # Batch image converter
+  # Productivity / Creativity
+  org.freecad.FreeCAD                     # 3D CAD
+  org.upscayl.Upscayl                     # AI image upscaler
+  io.github.nokse22.Exhibit               # 3D model viewer
+  com.usebottles.bottles                  # Bottles (Windows apps via Wine)
 
-    net.krafting.Playlifin                  # Jellyfin music client
+  # Communication
+  org.telegram.desktop                    # Telegram
 
-    # Productivity / Creativity
-    org.gimp.GIMP                          # GIMP (PhotoGIMP customization is separate)
-    org.freecad.FreeCAD                     # 3D CAD
-    org.upscayl.Upscayl                     # AI image upscaler
-    io.github.nokse22.Exhibit               # 3D model viewer
-
-    # Entertainment / Sound / Other
-    org.telegram.desktop                   # Telegram
-    com.discordapp.Discord                  # Discord
-    com.rafaelmardojai.Blanket              # Ambient sounds
-    de.haeckerfelix.Shortwave               # Internet radio
-    org.gnome.Podcasts                      # Podcasts
-    nl.hjdskes.gcolor3                      # Color picker
-    com.vixalien.sticky                     # Sticky Notes
-    com.jeffser.Alpaca                      # Alpaca (local LLM)
+  # Entertainment / Sound / Other
+  org.jellyfin.JellyfinDesktop            # Jellyfin Desktop
+  io.github.streetpea.Chiaki4deck         # chiaki-ng (PS4/PS5 Remote Play — Sony has no Linux app)
+  net.krafting.Playlifin                  # Playlifin
+  com.rafaelmardojai.Blanket              # Ambient sounds
+  de.haeckerfelix.Shortwave               # Internet radio
+  org.gnome.Podcasts                      # Podcasts
+  nl.hjdskes.gcolor3                      # Color picker
+  com.vixalien.sticky                     # Sticky Notes
+  com.jeffser.Alpaca                      # Alpaca (local LLM)
 )
 
 EXTENSIONS=(
-    AlphabeticalAppGrid@stuarthayhurst                  # Alphabetical App Grid
-    ubuntu-appindicators@ubuntu.com              # AppIndicator (system tray support)
-    blur-my-shell@aunetx                                # Blur my Shell (blur panel, dash, overview)
-    BringOutSubmenuOfPowerOffLogoutButton@pratap.fastmail.fm  # Bring Out Submenu Of Power Off Button
-    caffeine@patapon.info                               # Caffeine (prevent suspend)
-    clipboard-indicator@tudmotu.com                     # Clipboard Indicator (clipboard manager)
-    ubuntu-dock@ubuntu.com                       # Dash to Dock
-    gsconnect@andyholmes.github.io                      # GSConnect (KDE Connect for GNOME)
-    tilingshell@ferrarodomenico.com                     # Tiling Shell
-    Vitals@CoreCoding.com                               # Vitals (CPU/RAM/temp/network monitor in panel)
+  appindicatorsupport@rgcjonas.gmail.com          # AppIndicator
+  blur-my-shell@aunetx                            # Blur my Shell
+  BringOutSubmenuOfPowerOffLogoutButton@pratap.fastmail.fm  # Power Off submenu
+  caffeine@patapon.info                           # Caffeine
+  clipboard-indicator@tudmotu.com                 # Clipboard Indicator
+  tilingshell@ferrarodomenico.com                 # Tiling Shell
+  Vitals@CoreCoding.com                           # Vitals
+  AlphabeticalAppGrid@stuarthayhurst              # Alphabetical App Grid
 )
 
-extension_installed() {
-  [[ -f "${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$1/metadata.json" ||
-     -f "/usr/share/gnome-shell/extensions/$1/metadata.json" ]]
+# Installed but left disabled — enable from Extension Manager when needed.
+# Key apps verify_final checks for (one representative package per app).
+APT_EXPECTED=(
+  google-chrome-stable firefox torbrowser-launcher vlc audacity darktable
+  handbrake easyeffects obs-studio gimp inkscape blender steam-installer
+  gnome-software packagekit papirus-icon-theme timeshift dreamchess drawing
+  file-roller 7zip cpu-x dialect papers qbittorrent remmina deskflow
+  balena-etcher lact openlogi claude-desktop chatgpt discord nordvpn
+  softmaker-freeoffice-2024 ubuntu-restricted-extras libavcodec-extra
+)
+
+# Packages remove_bloat purges; verify_final reports any that are back.
+BLOAT_CHECK=(
+  showtime decibels totem rhythmbox gnome-music shotwell
+  gnome-shell-extension-prefs aisleriot gnome-mahjongg gnome-mines
+  gnome-sudoku cheese gnome-tour gnome-weather gnome-maps gnome-notes
+  foliate paperboy yelp dconf-editor htop
+)
+
+EXTENSIONS_DISABLED=(
+  gsconnect@andyholmes.github.io                  # GSConnect
+)
+
+
+show_menu() {
+  clear
+  echo -e "${BOLD}${BLUE}"
+  echo "╔═══════════════════════════════════════════════════════════════╗"
+  echo "║          Ubuntu 26.04 — Custom Post-Install Setup             ║"
+  echo "║          User: ${USER}                                        ║"
+  echo "╠═══════════════════════════════════════════════════════════════╣"
+  echo "║  [1] Run EVERYTHING (recommended)                            ║"
+  echo "║  [2] Update system only                                      ║"
+  echo "║  [3] Remove bloatware only                                   ║"
+  echo "║  [4] Install apps (APT, .deb, FreeOffice)                    ║"
+  echo "║  [5] Install Flatpaks only                                   ║"
+  echo "║  [6] Install CUDA Toolkit only (driver must already exist)   ║"
+  echo "║  [7] Install GNOME extensions only                           ║"
+  echo "║  [8] Apply visual settings only                              ║"
+  echo "║  [9] Final verification                                      ║"
+  echo "║  [0] Exit                                                    ║"
+  echo "║  [r] Exit and reboot the system                              ║"
+  echo "╚═══════════════════════════════════════════════════════════════╝"
+  echo -e "${NC}"
+  read -rp "  Choose an option: " CHOICE
 }
 
+# ─────────────────────────────────────────────
+# REPOS
+# ─────────────────────────────────────────────
+add_repos() {
+  info "[REPOS] Adding repositories"
+
+  step "Ensuring keyrings directory exists"
+  try sudo install -d -m 0755 /etc/apt/keyrings
+
+  # IMPORTANT: software-properties-common provides 'add-apt-repository' itself —
+  # it MUST be installed before any add-apt-repository call. On Desktop installs
+  # it's preinstalled, but Server/minimal/container installs need this first.
+  step "Installing prerequisites for adding third-party repos"
+  try "${APT[@]}" update
+  try "${APT_INSTALL[@]}" curl wget gnupg ca-certificates apt-transport-https \
+    software-properties-common
+
+  step "Enabling universe, multiverse and i386 (Steam needs 32-bit libraries)"
+  # 'universe' provides VLC, OBS, Steam; 'multiverse' provides
+  # ubuntu-restricted-extras. -n skips the per-call apt update: a single
+  # update runs at the end of this function.
+  try sudo add-apt-repository -y -n universe
+  try sudo add-apt-repository -y -n multiverse
+  # Without i386, steam-installer fails with "Reached two conflicting assignments".
+  try sudo dpkg --add-architecture i386
+
+  # Google Chrome: installed from Google's own .deb in install_apt_packages; the
+  # package registers Google's repo and key itself, so nothing to add here.
+  # (Adding it manually too produced a duplicate Chrome repo.)
+
+  step "Mozilla Team PPA (native Firefox .deb instead of snap shim)"
+  # The 'firefox' package in main is a transitional shim that pulls the snap.
+  # The Mozilla Team PPA ships the real .deb. Priority 1001 is mandatory:
+  #   - 1001 lets apt downgrade across origins (the snap shim sometimes carries
+  #     a higher version string than the PPA, blocking the swap without 1001)
+  #   - It also prevents unattended-upgrades from quietly switching back to
+  #     the snap on future updates.
+  if ! grep -rq 'mozillateam' /etc/apt/sources.list.d/ 2>/dev/null; then
+    try sudo add-apt-repository -y -n ppa:mozillateam/ppa
+  fi
+  sudo tee /etc/apt/preferences.d/mozilla-firefox > /dev/null <<'EOF'
+Package: firefox*
+Pin: release o=LP-PPA-mozillateam
+Pin-Priority: 1001
+EOF
+
+  step "Claude Desktop (Anthropic's official apt repository)"
+  # Same key path and list file the claude-desktop .deb itself manages, so the
+  # package takes over this entry cleanly on install/upgrade/removal.
+  CLAUDE_KEY="/usr/share/keyrings/claude-desktop-archive-keyring.asc"
+  CLAUDE_FPR="31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+  if [[ ! -f /etc/apt/sources.list.d/claude-desktop.list ]]; then
+    if sudo curl -fsSLo "$CLAUDE_KEY" https://downloads.claude.ai/claude-desktop/key.asc; then
+      # Refuse the key unless its fingerprint is Anthropic's published one.
+      if gpg --show-keys --with-colons "$CLAUDE_KEY" 2>/dev/null \
+           | awk -F: '/^fpr/{print $10}' | grep -qx "$CLAUDE_FPR"; then
+        echo "deb [arch=amd64,arm64 signed-by=$CLAUDE_KEY] https://downloads.claude.ai/claude-desktop/apt/stable stable main" \
+          | sudo tee /etc/apt/sources.list.d/claude-desktop.list > /dev/null
+      else
+        warning "Claude Desktop signing key fingerprint mismatch — repository NOT added."
+        sudo rm -f "$CLAUDE_KEY"
+      fi
+    else
+      warning "Cannot reach downloads.claude.ai — skipping Claude Desktop repository."
+    fi
+  fi
+
+  try "${APT[@]}" update
+}
+
+# ─────────────────────────────────────────────
+# SYSTEM UPDATE
+# ─────────────────────────────────────────────
+update_system() {
+  info "[SYSTEM] Updating system"
+  try "${APT[@]}" update
+  # full-upgrade is a superset of upgrade. --allow-downgrades lets the Mozilla
+  # PPA Firefox replace the snap shim, whose '1:' epoch looks "newer" to apt.
+  try "${APT[@]}" full-upgrade -y --allow-downgrades
+}
+
+# ─────────────────────────────────────────────
+# CODECS — ubuntu-restricted-extras + libavcodec-extra + GPU VAAPI
+# Equivalent to RPM Fusion's "Multimedia" group on Fedora.
+# ─────────────────────────────────────────────
+install_codecs() {
+  info "[CODECS] Installing multimedia codecs"
+
+  step "Pre-accepting Microsoft EULAs (so the install runs unattended)"
+  echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
+    | sudo debconf-set-selections
+  echo "ttf-mscorefonts-installer msttcorefonts/present-mscorefonts-eula note" \
+    | sudo debconf-set-selections
+
+  step "Installing ubuntu-restricted-extras (codecs, MS fonts, lame, libavcodec-extra)"
+  # ubuntu-restricted-extras is the canonical entry point: pulls in libavcodec-extra,
+  # gstreamer1.0-libav, gstreamer1.0-plugins-ugly, ttf-mscorefonts-installer,
+  # unrar, and the right GStreamer plugin set for the desktop.
+  try "${APT_INSTALL[@]}" ubuntu-restricted-extras
+
+  step "Installing what --no-install-recommends leaves out of restricted-extras"
+  # libavcodec-extra   — full FFmpeg codecs (only a Recommends of restricted-extras)
+  # gstreamer1.0-vaapi — VA-API bridge for GStreamer (hardware decode/encode)
+  # ffmpeg             — full CLI binary (restricted-extras only pulls the libs)
+  try "${APT_INSTALL[@]}" libavcodec-extra gstreamer1.0-vaapi ffmpeg
+
+  step "Hardware video acceleration (VA-API/VDPAU)"
+  # PCI classes: 0300 VGA, 0302 3D controller, 0380 display controller.
+  local gpus
+  gpus=$(lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null)
+  # Whole words only: a bare 'ati' substring matches "Corporation"/"compatible".
+  if grep -qiwE 'amd|ati|radeon' <<<"$gpus"; then
+    step "AMD GPU detected — installing mesa VA-API/VDPAU drivers"
+    # On Ubuntu the mesa-va-drivers / mesa-vdpau-drivers packages from main already
+    # include H.264/H.265 support (no 'freeworld' split like on Fedora/RPM Fusion).
+    try "${APT_INSTALL[@]}" mesa-va-drivers mesa-vdpau-drivers vainfo vdpauinfo
+  fi
+
+  if grep -qiw 'intel' <<<"$gpus"; then
+    step "Intel GPU detected — installing intel-media-va-driver-non-free"
+    # The 'non-free' variant (from multiverse) enables HEVC/VP9 decode on Gen9+ iGPUs.
+    try "${APT_INSTALL[@]}" intel-media-va-driver-non-free i965-va-driver-shaders vainfo
+  fi
+}
+
+# ─────────────────────────────────────────────
+# APT PACKAGES
+# Install EVERYTHING before removing anything
+# to avoid breaking dependencies
+# ─────────────────────────────────────────────
+install_apt_packages() {
+  info "[APT] Installing APT packages"
+
+  install_codecs
+
+  # Install in logical groups so a failure in one group doesn't silently
+  # cascade and skip everything else. Each group has its own try().
+
+  step "Base tools"
+  try "${APT_INSTALL[@]}" \
+    git wget curl fastfetch pipx papirus-icon-theme \
+    build-essential dkms pciutils
+
+  step "papirus-folders (sets Papirus folder colour)"
+  # Not packaged for Ubuntu 26.04 (neither in the archive nor in the Papirus
+  # PPA), so use the project's official installer.
+  if command -v papirus-folders &>/dev/null; then
+    ok "papirus-folders already installed."
+  else
+    local pf_dir
+    pf_dir=$(mktemp -d)
+    if curl -fsSL --max-time 30 https://git.io/papirus-folders-install -o "$pf_dir/install.sh"; then
+      try sh "$pf_dir/install.sh"
+    else
+      warning "Cannot reach GitHub — papirus-folders not installed (folders stay blue)."
+    fi
+    rm -rf "$pf_dir"
+  fi
+
+  step "Flatpak runtime + GNOME Software integration plugin"
+  # flatpak provides the runtime; gnome-software-plugin-flatpak is what makes
+  # Flatpak apps show up and update inside GNOME Software's UI.
+  # Note: Ubuntu 26.04's App Center does not yet integrate Flatpak (planned for
+  # later), but we install gnome-software in [GNOME apps] below, which does.
+  try "${APT_INSTALL[@]}" flatpak gnome-software-plugin-flatpak
+
+  step "Browsers (Chrome, Tor)"
+  # Firefox is split into its own step below — installing it via apt requires
+  # --allow-downgrades to swap the snap shim, and a single failure here would
+  # otherwise abort the whole transaction and take Chrome down with it.
+  install_url_deb google-chrome-stable \
+    https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  try "${APT_INSTALL[@]}" torbrowser-launcher
+
+  step "Firefox (.deb from Mozilla Team PPA)"
+  # Remove the snap FIRST to prevent profile conflicts — if both snap and .deb
+  # coexist even briefly, Firefox corrupts its profile on first launch.
+  if command -v snap &>/dev/null && snap list firefox &>/dev/null 2>&1; then
+    step "Removing Firefox snap before installing .deb (prevents profile conflict)"
+    try sudo snap remove --purge firefox
+  fi
+  # The PPA pin (priority 1001, set in add_repos) selects this version.
+  # --allow-downgrades handles the snap shim's '1:' epoch.
+  try "${APT_INSTALL[@]}" firefox
+
+  step "Multimedia apps"
+  try "${APT_INSTALL[@]}" \
+    vlc audacity darktable handbrake easyeffects obs-studio
+
+  step "EasyEffects / audio plugins (Calf, LSP, ZAM, MDA)"
+  # --no-install-recommends would leave EasyEffects without its effect plugins.
+  try "${APT_INSTALL[@]}" calf-plugins lsp-plugins-lv2 zam-plugins mda-lv2
+
+  step "Graphics / 3D"
+  try "${APT_INSTALL[@]}" \
+    gimp inkscape blender
+
+  step "Gaming"
+  try "${APT_INSTALL[@]}" steam-installer
+
+  step "GNOME apps"
+  # Note: Ptyxis is the default terminal on Ubuntu 26.04 — no need to install gnome-terminal.
+  try "${APT_INSTALL[@]}" \
+    gnome-tweaks baobab nautilus deja-dup gnome-boxes gnome-calculator \
+    gnome-calendar gnome-snapshot gnome-characters gnome-connections \
+    gnome-contacts simple-scan gnome-disk-utility gnome-text-editor \
+    gnome-font-viewer gnome-color-manager gnome-clocks \
+    gnome-logs evince loupe \
+    gnome-software packagekit
+    # packagekit is the APT backend for GNOME Software — without it, the store
+    # only shows Flatpaks. Our --no-install-recommends flag would otherwise skip it.
+
+  step "Utilities"
+  try "${APT_INSTALL[@]}" \
+    timeshift dreamchess lm-sensors drawing file-roller 7zip cpu-x dialect papers
+
+  step "qBittorrent + Remmina"
+  try "${APT_INSTALL[@]}" qbittorrent \
+    remmina remmina-plugin-rdp remmina-plugin-vnc remmina-plugin-secret
+
+  step "balenaEtcher (official .deb from GitHub)"
+  install_github_deb balena-io/etcher balena-etcher 'balena-etcher_[0-9.]+_amd64\.deb'
+
+  step "LACT — GPU control (official .deb for Ubuntu ${UBUNTU_VER})"
+  install_github_deb ilya-zlobintsev/LACT lact \
+    "lact-[0-9.]+-[0-9]+\.amd64\.ubuntu-${UBUNTU_VER//./}\.deb"
+  if is_installed lact; then
+    try sudo systemctl enable --now lactd
+  fi
+
+  step "PXPlay — PlayStation Remote Play (AppImage, license required)"
+  install_pxplay
+
+  step "OpenLogi — Logitech HID++ config (official .deb from GitHub)"
+  install_github_deb AprilNEA/OpenLogi openlogi 'openlogi-v[0-9.]+-linux-amd64\.deb'
+  if is_installed openlogi; then
+    try systemctl --user enable --now openlogi-agent.service
+  fi
+
+  step "Deskflow (share mouse/keyboard across computers — Wayland native)"
+  try "${APT_INSTALL[@]}" deskflow
+
+  # ── Claude Desktop — official Anthropic .deb (Linux beta) ──
+  step "Claude Desktop"
+  if apt-cache show claude-desktop &>/dev/null; then
+    # Installed WITH recommends on purpose: they bring qemu-system-x86, ovmf and
+    # virtiofsd, which Cowork needs. --no-install-recommends would leave Cowork
+    # reporting "Cowork requires QEMU".
+    try "${APT[@]}" install -y claude-desktop
+    # Cowork also needs /dev/vhost-vsock, which only kvm group members can open.
+    try sudo usermod -aG kvm "$USER"
+    warning "Log out and back in for the kvm group (Cowork) to take effect."
+  else
+    warning "claude-desktop not found in apt — run option [2] to add the repository, then [4]."
+  fi
+
+  # ── ChatGPT — official OpenAI .deb (Linux preview) ──
+  # Fixed "latest" URL; the package registers OpenAI's signed apt repository,
+  # so later updates arrive through apt.
+  step "ChatGPT"
+  local arch
+  arch="$(dpkg --print-architecture)"
+  install_url_deb chatgpt \
+    "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${arch}.deb"
+
+  # ── Discord — official .deb (no apt repo; Discord updates itself) ──
+  step "Discord"
+  install_url_deb discord "https://discord.com/api/download?platform=linux&format=deb"
+
+  # ── NordVPN — official installer (handles repo + GPG + install) ──
+  step "NordVPN"
+  if command -v nordvpn &>/dev/null; then
+    ok "NordVPN already installed (skipping)."
+  else
+    local nv_dir
+    nv_dir=$(mktemp -d)
+    if curl -fsSL --max-time 30 https://downloads.nordcdn.com/apps/linux/install.sh -o "$nv_dir/install.sh"; then
+      step "Running official NordVPN installer (CLI + GUI)"
+      if sh "$nv_dir/install.sh" -p nordvpn-gui; then
+        try sudo systemctl enable --now nordvpnd
+        try sudo usermod -aG nordvpn "$USER"
+        ok "NordVPN installed. Log in with: nordvpn login"
+        warning "nordvpn group membership needs logout/reboot (or: newgrp nordvpn)."
+      else
+        warning "NordVPN installer failed."
+      fi
+    else
+      warning "Cannot reach nordcdn.com — skipping NordVPN."
+    fi
+    rm -rf "$nv_dir"
+  fi
+}
+
+# ─────────────────────────────────────────────
+# FREEOFFICE
+# Replaces LibreOffice (removed afterwards)
+# ─────────────────────────────────────────────
+install_freeoffice() {
+  info "[FREEOFFICE] Installing FreeOffice 2024"
+
+  if is_installed softmaker-freeoffice-2024; then
+    ok "FreeOffice already installed (skipping)."
+    return
+  fi
+
+  local fo_dir
+  fo_dir=$(mktemp -d)
+  if curl -fsSL --max-time 60 https://softmaker.net/down/install-softmaker-freeoffice-2024.sh \
+       -o "$fo_dir/install.sh"; then
+    step "Running official SoftMaker installer (also sets up apt repo for future updates)"
+    # Strip Windows CR line endings the installer sometimes ships with — they
+    # break bash parsing and make the install fail silently.
+    tr -d '\r' < "$fo_dir/install.sh" > "$fo_dir/install-unix.sh"
+    if sudo bash "$fo_dir/install-unix.sh"; then
+      ok "FreeOffice installed."
+    else
+      warning "FreeOffice installer failed."
+    fi
+  else
+    warning "Cannot reach softmaker.net — skipping FreeOffice (re-run option [4] later)."
+  fi
+  rm -rf "$fo_dir"
+}
+
+# ─────────────────────────────────────────────
+# FLATPAKS
+# ─────────────────────────────────────────────
+install_flatpaks() {
+  info "[FLATPAK] Installing apps from Flathub"
+
+  # Defensive: install_apt_packages already installs flatpak +
+  # gnome-software-plugin-flatpak; this check only fires when the user runs
+  # option [5] standalone without having run [1] or [4] first.
+  if ! command -v flatpak &>/dev/null; then
+    step "flatpak not found — installing it now"
+    try "${APT_INSTALL[@]}" flatpak gnome-software-plugin-flatpak
+  fi
+
+  try flatpak remote-add --if-not-exists flathub \
+    https://flathub.org/repo/flathub.flatpakrepo
+
+
+  # One transaction resolves the shared runtimes once (much faster). If any
+  # single ref fails, flatpak aborts the whole batch — then retry one by one
+  # so one bad app doesn't block the rest.
+  step "Installing ${#FLATPAK_IDS[@]} apps in one transaction"
+  if ! flatpak install -y --noninteractive flathub "${FLATPAK_IDS[@]}"; then
+    warning "Batch install failed — retrying apps one by one."
+    for app in "${FLATPAK_IDS[@]}"; do
+      step "$app"
+      try flatpak install -y --noninteractive flathub "$app"
+    done
+  fi
+}
+
+# ─────────────────────────────────────────────
+# CUDA TOOLKIT (driver-less)
+# This script intentionally does NOT install the NVIDIA driver itself —
+# Ubuntu already exposes that through:
+#   • The "Install third-party software" checkbox during a fresh install
+#   • Software & Updates → "Additional Drivers" tab (apt: software-properties-gtk)
+#   • CLI: sudo ubuntu-drivers install
+# This function only adds the FULL CUDA Toolkit (nvcc, cuBLAS, headers,
+# samples) on top of an already-installed driver, for build-time workloads.
+# ─────────────────────────────────────────────
+install_cuda() {
+  info "[CUDA] CUDA Toolkit installation"
+
+  # Precise filter using PCI class codes:
+  #   0300 = VGA, 0302 = 3D controller, 0380 = Display controller
+  if ! lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -qi nvidia; then
+    warning "No NVIDIA GPU detected. Skipping CUDA installation."
+    return
+  fi
+
+  GPU_INFO="$(lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -i nvidia | head -1)"
+  ok "NVIDIA GPU detected: $GPU_INFO"
+
+  # Driver presence check — CUDA Toolkit needs the proprietary driver to be
+  # useful, and our pin (below) blocks NVIDIA's own driver packages, so we
+  # warn loudly if none is found.
+  if ! dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -qE '^nvidia-driver-[0-9]+$'; then
+    warning "No NVIDIA driver detected on this system."
+    echo "  CUDA Toolkit needs the proprietary driver. Install it first via:"
+    echo "    1. Software & Updates → 'Additional Drivers' tab"
+    echo "       (run: sudo apt install software-properties-gtk if not present)"
+    echo "    2. CLI:  sudo ubuntu-drivers install"
+    echo "    3. The 'Install third-party software' checkbox during Ubuntu setup"
+    echo
+    read -rp "  Continue with CUDA install anyway? [y/N]: " NO_DRIVER_CONFIRM
+    [[ "${NO_DRIVER_CONFIRM,,}" != "y" ]] && { warning "CUDA installation cancelled."; return; }
+  else
+    ok "NVIDIA driver present — proceeding."
+  fi
+
+  echo
+  echo -e "${BOLD}── Full CUDA Toolkit (nvcc, cuBLAS, headers, samples) ──${NC}"
+  echo "Note: an installed NVIDIA driver already provides CUDA RUNTIME support for"
+  echo "apps (Blender, OBS, PyTorch wheels, etc.). This step adds the BUILD-time"
+  echo "toolkit on top — only useful if you're compiling CUDA code."
+  read -rp "  Add the official NVIDIA CUDA repo and install cuda-toolkit? [y/N]: " CUDA_CONFIRM
+  if [[ "${CUDA_CONFIRM,,}" != "y" ]]; then
+    ok "Skipped — driver-only CUDA support is sufficient for most applications."
+    return
+  fi
+
+  # Build the distro tag that NVIDIA's repo expects, e.g. "ubuntu2604"
+  DISTRO_TAG="ubuntu${UBUNTU_VER//./}"
+  ARCH="$(dpkg --print-architecture)"
+  case "$ARCH" in
+    amd64)  CUDA_ARCH="x86_64" ;;
+    arm64)  CUDA_ARCH="sbsa"   ;;
+    *)      CUDA_ARCH=""       ;;
+  esac
+
+  if [[ -z "$CUDA_ARCH" ]]; then
+    warning "Unsupported architecture for CUDA: $ARCH — skipping."
+    return
+  fi
+
+  step "Adding NVIDIA CUDA repository for ${DISTRO_TAG} (${CUDA_ARCH})"
+  local cuda_dir
+  cuda_dir=$(mktemp -d)
+  KEYRING_DEB="$cuda_dir/cuda-keyring.deb"
+  if curl -fsSL --max-time 30 \
+      "https://developer.download.nvidia.com/compute/cuda/repos/${DISTRO_TAG}/${CUDA_ARCH}/cuda-keyring_1.1-1_all.deb" \
+      -o "$KEYRING_DEB"; then
+    try sudo dpkg -i "$KEYRING_DEB"
+    try "${APT[@]}" update
+
+    step "Pinning Ubuntu's NVIDIA driver packages so the CUDA repo doesn't override them"
+    # Without this pin, NVIDIA's repo can replace driver packages mid-upgrade
+    # and leave a broken module. The pin keeps Ubuntu in charge of the driver
+    # while NVIDIA only supplies cuda-toolkit and friends.
+    sudo tee /etc/apt/preferences.d/cuda-pin-nvidia-driver > /dev/null <<'EOF'
+Package: nvidia-driver-* nvidia-dkms-* nvidia-kernel-* libnvidia-* nvidia-utils-* nvidia-compute-utils-* xserver-xorg-video-nvidia-*
+Pin: origin developer.download.nvidia.com
+Pin-Priority: -1
+EOF
+
+    step "Installing cuda-toolkit (nvcc, libs, headers)"
+    try "${APT_INSTALL[@]}" cuda-toolkit
+    ok "CUDA Toolkit installed. Run 'nvcc --version' after rebooting."
+  else
+    warning "Failed to download cuda-keyring.deb — check that ${DISTRO_TAG} is published by NVIDIA yet."
+  fi
+  rm -rf "$cuda_dir"
+}
+
+# ─────────────────────────────────────────────
+# GNOME EXTENSIONS
+# ─────────────────────────────────────────────
 install_gnome_extensions() {
   info "[EXTENSIONS] Installing GNOME extensions"
-  local ext warnings_before=$WARN_COUNT
-
-  if ! has_gui_session; then
-    warning "No graphical session detected (no D-Bus session bus)."
-    warning "GNOME extensions need a running GNOME session to install and enable."
-    warning "Execute em uma sessão GNOME para configurar as extensões."
-    return 1
-  fi
 
   export PATH="$HOME/.local/bin:$PATH"
 
+  if ! command -v pipx &>/dev/null; then
+    step "Installing pipx"
+    try "${APT_INSTALL[@]}" pipx
+    try pipx ensurepath
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+
   if ! command -v gext &>/dev/null; then
     step "Installing gnome-extensions-cli via pipx"
-    if ! command -v pipx >/dev/null; then
-      ensure_sudo && apt_install pipx || return 1
-    fi
-    pipx install gnome-extensions-cli || { warning "Could not install extension manager CLI."; return 1; }
+    try pipx install gnome-extensions-cli
     export PATH="$HOME/.local/bin:$PATH"
+  fi
+
+  # Ubuntu's built-in AppIndicator — disable to let the upstream version take over.
+  if gnome-extensions list 2>/dev/null | grep -q '^ubuntu-appindicators@ubuntu.com$'; then
+    step "Disabling Ubuntu AppIndicators in favor of upstream"
+    try gnome-extensions disable ubuntu-appindicators@ubuntu.com
   fi
 
 
   if command -v gext &>/dev/null; then
-    local extension_failures=0
     for ext in "${EXTENSIONS[@]}"; do
-      ext="${ext%%#*}"
-      ext="${ext//[[:space:]]/}"
-      [[ -z "$ext" ]] && continue
       step "$ext"
-      if extension_installed "$ext" || { gext install "$ext" && extension_installed "$ext"; }; then
-        ok "$ext installation confirmed."
-        try gext enable "$ext"
-      else
-        warning "$ext installation failed. See $LOG_FILE"
-        extension_failures=$((extension_failures + 1))
-      fi
+      try gext install "$ext"
+      try gext enable "$ext"
     done
-    if [[ "$extension_failures" -eq 0 ]]; then
-      ok "All requested extensions are installed."
-    else
-      warning "$extension_failures extension(s) failed to install."
-    fi
-    note "Log out and back in (or reboot) to activate them — on Wayland, GNOME Shell does not reload extensions live."
-    note "Some extensions may need a compatibility update before they load on GNOME 50."
+    for ext in "${EXTENSIONS_DISABLED[@]}"; do
+      step "$ext (installed, disabled)"
+      try gext install "$ext"
+      try gext disable "$ext"
+    done
+    ok "Extensions installed. Some may show errors until the next GNOME Shell update."
   else
-    warning "gext not available. Install manually via Extension Manager."
-    echo "  Required extensions:"
-    printf '    - %s\n' "${EXTENSIONS[@]}"
+    warning "gext not available. Install manually via Extension Manager:"
+    printf '    - %s\n' "${EXTENSIONS[@]}" "${EXTENSIONS_DISABLED[@]}"
   fi
-  [[ "$WARN_COUNT" -eq "$warnings_before" ]]
 }
 
 # ─────────────────────────────────────────────
-configure_chrome_launcher() {
-  local source="$1" destination="$2" temporary
-  [[ -f "$source" ]] || { warning "Chrome launcher not found."; return 1; }
-  mkdir -p "${destination%/*}" || return 1
-  # Keep user customizations and modify only Chrome Exec entries.
-  [[ ! -f "$destination" ]] || source="$destination"
-  if ! grep -qE '^Exec=/usr/bin/google-chrome-stable([[:space:]]|$)' "$source"; then
-    warning "Custom Chrome launcher uses an unexpected executable; keeping it unchanged."
-    return 1
+# BLOATWARE REMOVAL
+# Run AFTER installing everything to avoid
+# breaking dependencies during installation
+# ─────────────────────────────────────────────
+remove_bloat() {
+  info "[CLEANUP] Removing bloatware"
+  warning "Run this step AFTER installing everything to avoid dependency issues."
+
+  # Backup the package list before removing anything (recovery aid)
+  BACKUP_FILE="$HOME/ubuntu-y2k-packages-before-cleanup-$(date +%Y%m%d-%H%M%S).txt"
+  step "Backing up current package list to $BACKUP_FILE"
+  if dpkg-query -W -f='${Package}\n' 2>/dev/null | sort > "$BACKUP_FILE"; then
+    ok "Backup saved (restore with: sudo apt-get install \$(cat $BACKUP_FILE))."
+  else
+    warning "Failed to write backup."
   fi
-  temporary=$(mktemp "${destination}.XXXXXX") || return 1
-  if ! awk '
-    /^Exec=\/usr\/bin\/google-chrome-stable([[:space:]]|$)/ {
-      if ($0 !~ /--ozone-platform=/)
-        sub(/^Exec=\/usr\/bin\/google-chrome-stable/, "& --ozone-platform=wayland")
-      if ($0 !~ /TouchpadOverscrollHistoryNavigation/) {
-        if (match($0, /--enable-features=[^[:space:]]+/))
-          $0=substr($0,1,RSTART+RLENGTH-1) ",TouchpadOverscrollHistoryNavigation" substr($0,RSTART+RLENGTH)
-        else
-          sub(/^Exec=\/usr\/bin\/google-chrome-stable/, "& --enable-features=TouchpadOverscrollHistoryNavigation")
-      }
-    }
-    {print}
-  ' "$source" > "$temporary"; then
-    rm -f -- "$temporary"
-    return 1
+
+  step "Removing LibreOffice (replaced by FreeOffice)"
+  purge_if_installed 'libreoffice*'
+
+  step "Removing default GNOME media players (replaced by VLC)"
+  # Ubuntu 26.04 ships Showtime + Decibels as new defaults. Keep cleanup compatible
+  # with upgrades from 24.04/25.10 by also removing legacy Totem/Rhythmbox.
+  # purge_if_installed silently skips packages that aren't there (e.g. Decibels
+  # may not be in the archives yet, Cheese was removed from default installs).
+  purge_if_installed \
+    showtime \
+    decibels \
+    totem \
+    totem-plugins \
+    rhythmbox \
+    rhythmbox-plugins \
+    gnome-music
+
+  step "Removing default photo/scanner apps replaced by Loupe / Simple Scan"
+  purge_if_installed shotwell
+
+  step "Removing default mail client (using Chrome/web mail)"
+  purge_if_installed 'thunderbird*'
+
+  step "Removing default torrent client (replaced by qBittorrent)"
+  purge_if_installed 'transmission-*'
+
+  step "Removing GNOME Extensions Manager apt app (replaced by Extension Manager Flatpak)"
+  purge_if_installed gnome-shell-extension-prefs
+
+  step "Removing Snap Store / App Center (keeping GNOME Software as default store)"
+  # On Ubuntu 26.04 the App Center is delivered as a snap named 'snap-store'.
+  # We keep gnome-software (installed in [GNOME apps]) as the unified store —
+  # it now handles Flatpaks too via gnome-software-plugin-flatpak. snapd itself
+  # stays installed in case any other snap is still in use.
+  # SAFETY: only remove snap-store if gnome-software is already present —
+  # otherwise we'd leave the system with no app store at all (matters if the
+  # user runs option [3] standalone without having run [4] first).
+  if ! is_installed gnome-software; then
+    warning "gnome-software not installed — skipping snap-store removal to avoid"
+    warning "leaving the system without any app store. Run option [4] first."
+  elif command -v snap &>/dev/null && snap list snap-store &>/dev/null 2>&1; then
+    try sudo snap remove --purge snap-store
   fi
-  if [[ -f "$destination" ]] && ! cmp -s "$temporary" "$destination"; then
-    cp -p -- "$destination" "${destination}.backup-$(date +%Y%m%d-%H%M%S)" || {
-      rm -f -- "$temporary"; return 1;
-    }
+  # Defensive: remove any apt-side shim if it exists under either name.
+  purge_if_installed ubuntu-software
+
+  step "Removing Firefox snap (replaced by the native .deb from Mozilla PPA)"
+  # SAFETY: only remove the snap if the REAL .deb is installed — not just the
+  # snap shim. The shim (package: firefox, version: 1:1snap1-*) is also an apt
+  # package, so dpkg -s firefox returns 0 for both. We check the version string:
+  # the shim always contains 'snap', the real .deb never does.
+  # Without this check, a failed .deb install would cause us to remove the snap
+  # and leave the user with no browser at all.
+  FIREFOX_VER=$(dpkg-query -W -f='${Version}' firefox 2>/dev/null || true)
+  if [[ -z "$FIREFOX_VER" ]] || [[ "$FIREFOX_VER" == *snap* ]]; then
+    warning "Firefox .deb not installed (snap shim still active) — skipping snap"
+    warning "removal to avoid losing the browser. Run option [4] first."
+  elif command -v snap &>/dev/null && snap list firefox &>/dev/null 2>&1; then
+    try sudo snap remove --purge firefox
   fi
-  if ! chmod 644 "$temporary" || ! mv -f -- "$temporary" "$destination"; then
-    rm -f -- "$temporary"
-    return 1
-  fi
+
+  # NOTE: gnome-system-monitor is no longer installed by default on Ubuntu 26.04
+  # (replaced upstream by Resources, which is now the apt default). Nothing to remove.
+
+  step "Removing GNOME games"
+  purge_if_installed \
+    aisleriot \
+    gnome-mahjongg \
+    gnome-mines \
+    gnome-sudoku \
+    gnome-2048
+
+  step "Removing unnecessary apps"
+  purge_if_installed \
+    cheese \
+    gnome-tour \
+    gnome-weather \
+    gnome-maps \
+    gnome-notes \
+    foliate \
+    paperboy \
+    yelp \
+    yelp-xsl \
+    dconf-editor \
+    htop
+
+  step "Cleaning orphan dependencies"
+  try "${APT[@]}" autoremove --purge -y
+  try "${APT[@]}" autoclean -y
+
+  ok "Cleanup complete."
 }
 
-set_media_defaults() {
-  local mime actual failures=0
-  for mime in "$@"; do
-    # Native tools preserve unrelated Added/Removed Associations sections.
-    xdg-mime default vlc.desktop "$mime" || true
-    gio mime "$mime" vlc.desktop >/dev/null 2>&1 || true
-    actual=$(xdg-mime query default "$mime") || actual=""
-    if [[ "$actual" != vlc.desktop ]]; then
-      warning "Could not confirm VLC as the default for $mime."
-      failures=$((failures + 1))
-    fi
-  done
-  [[ "$failures" -eq 0 ]]
-}
-
+# ─────────────────────────────────────────────
+# VISUAL SETTINGS & DEFAULT APPS
+# ─────────────────────────────────────────────
 apply_settings() {
   info "[SETTINGS] Applying GNOME settings and default apps"
-  local warnings_before=$WARN_COUNT wallpaper_tmp
-  local DESKTOP_SRC DESKTOP_DEST WALLPAPER_URL WALLPAPER_PATH
-  local -a MEDIA_TYPES
-  local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-
-  if ! has_gui_session; then
-    warning "No graphical session detected (no D-Bus session bus)."
-    warning "Visual settings rely on gsettings/gio and must run inside your GNOME session."
-    warning "Execute em uma sessão GNOME para aplicar o visual."
-    return 1
-  fi
 
   # ── Appearance ──
   try gsettings set org.gnome.desktop.interface icon-theme         'Papirus'
+  # Set Papirus folder colour to Yaru (Ubuntu's official orange accent)
+  if command -v papirus-folders &>/dev/null; then
+    try papirus-folders -C yaru
+  fi
   try gsettings set org.gnome.desktop.interface color-scheme       'prefer-dark'
   try gsettings set org.gnome.desktop.interface clock-show-date    true
   try gsettings set org.gnome.desktop.interface clock-show-seconds true
@@ -326,381 +918,282 @@ apply_settings() {
   # ── Title bar buttons: add Minimize and Maximize (right side) ──
   try gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'
 
+  # ── Vitals extension — point to Resources (native Ubuntu 26.04 system monitor) ──
+  step "Configuring Vitals monitor command → Resources"
+  try gsettings set org.gnome.shell.extensions.vitals system-monitor '/usr/bin/resources'
+
+  # ── Ptyxis terminal — GNOME palette + Yaru orange prompt ──
+  step "Setting Ptyxis palette to GNOME"
+  PTYXIS_PROFILE=$(gsettings get org.gnome.Ptyxis default-profile-uuid 2>/dev/null | tr -d "'")
+  if [[ -n "$PTYXIS_PROFILE" ]]; then
+    try gsettings set "org.gnome.Ptyxis.Profile:/org/gnome/Ptyxis/Profiles/${PTYXIS_PROFILE}/" \
+      palette 'gnome'
+  else
+    warning "Ptyxis profile not found — skipping palette configuration."
+  fi
+
+  # ── Desktop icons (DING — Desktop Icons NG) ──
+  # Hide the Home folder shortcut on the desktop. Trash and other defaults stay.
+  step "Hiding Home icon from the desktop"
+  try gsettings set org.gnome.shell.extensions.ding show-home false
+
+  # ── Ubuntu Dock layout — centered floating dock at the bottom ──
+  # Ubuntu Dock is a fork of Dash to Dock and shares its schema, so the same
+  # keys configure both. We don't replace the dock — we just reshape it:
+  #   - dock-position=BOTTOM  → move from the default left side to the bottom
+  #   - extend-height=false   → don't span the full screen edge; sit centered
+  #     on the visible apps only (the Dash to Dock floating look)
+  step "Configuring Ubuntu Dock (bottom, centered, not extended)"
+  try gsettings set org.gnome.shell.extensions.dash-to-dock dock-position 'BOTTOM'
+  try gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false
+
   # ── Dock favorites (Chrome, Files, Text Editor, Terminal, Calculator) ──
-  # The App Grid button is always shown automatically by Dash to Dock — no config needed
+  # Note: Ubuntu 26.04 ships Ptyxis as the default terminal (same as Fedora 41+).
   step "Setting dock shortcuts"
   try gsettings set org.gnome.shell favorite-apps \
     "['google-chrome.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Ptyxis.desktop', 'org.gnome.Calculator.desktop']"
 
   # ── Default browser: Google Chrome ──
   step "Setting Google Chrome as default web browser"
-  if [[ -f /usr/share/applications/google-chrome.desktop ]]; then
-    try xdg-settings set default-web-browser google-chrome.desktop
-  else
-    warning "Chrome is absent; keeping the current default browser."
-  fi
+  try xdg-settings set default-web-browser google-chrome.desktop
 
   # ── Default media player: VLC ──
+  # One xdg-mime call sets every type in ~/.config/mimeapps.list, which GNOME
+  # honours — no need for gio mime or editing the file by hand as well.
   step "Setting VLC as default audio and video player"
-
-  if [[ ! -f /usr/share/applications/vlc.desktop ]]; then
-    warning "VLC is not installed yet — skipping default media player setup."
-    warning "Instale o VLC para configurar as associações de mídia."
+  if [[ -f /usr/share/applications/vlc.desktop ]]; then
+    try xdg-mime default vlc.desktop \
+      video/mp4 video/x-matroska video/webm video/avi video/quicktime \
+      video/x-msvideo video/mpeg video/x-flv video/3gpp video/ogg \
+      audio/mpeg audio/ogg audio/flac audio/x-wav audio/aac \
+      audio/mp4 audio/x-m4a audio/opus audio/webm
+    ok "VLC set as default for audio and video."
   else
-    MEDIA_TYPES=(
-    video/mp4
-    video/x-matroska
-    video/webm
-    video/avi
-    video/quicktime
-    video/x-msvideo
-    video/mpeg
-    video/x-flv
-    video/3gpp
-    video/ogg
-    audio/mpeg
-    audio/ogg
-    audio/flac
-    audio/x-wav
-    audio/aac
-    audio/mp4
-    audio/x-m4a
-    audio/opus
-    audio/webm
-  )
-
-  if set_media_defaults "${MEDIA_TYPES[@]}"; then
-    ok "VLC defaults confirmed for the requested media types."
-  fi
+    warning "VLC is not installed yet — re-run option [8] after option [4]."
   fi
 
-  # Apply Wayland flags only in a Wayland session. Preserve existing launchers.
-  if [[ "${XDG_SESSION_TYPE:-}" == wayland || -n "${WAYLAND_DISPLAY:-}" ]]; then
-    step "Configuring Chrome for Wayland touchpad gestures"
-    DESKTOP_SRC="/usr/share/applications/google-chrome.desktop"
-    DESKTOP_DEST="$data_home/applications/google-chrome.desktop"
-    if configure_chrome_launcher "$DESKTOP_SRC" "$DESKTOP_DEST"; then
-      ok "Chrome launcher configured; existing arguments preserved."
-    else
-      warning "Chrome launcher configuration was not completed."
-    fi
+  # ── Chrome: native Wayland + two-finger back/forward touchpad gestures ──
+  # Flags go in a per-user copy of the launcher. (~/.config/chrome-flags.conf is
+  # an Arch convention that Google's Chrome on Ubuntu ignores.)
+  step "Configuring Chrome for Wayland touchpad gestures"
+  DESKTOP_SRC="/usr/share/applications/google-chrome.desktop"
+  DESKTOP_DEST="$HOME/.local/share/applications/google-chrome.desktop"
+  mkdir -p "$HOME/.local/share/applications"
+  if [[ -f "$DESKTOP_SRC" ]]; then
+    cp "$DESKTOP_SRC" "$DESKTOP_DEST"
+    sed -i '/^Exec=\/usr\/bin\/google-chrome-stable/ s|%U|--ozone-platform=wayland --enable-features=TouchpadOverscrollHistoryNavigation %U|g' "$DESKTOP_DEST"
+    ok "Chrome configured for Wayland and touchpad gestures."
+  else
+    warning "google-chrome.desktop not found — Chrome may not be installed yet. Re-run option [8] after installing Chrome."
   fi
 
   # ── Wallpaper ──
   step "Downloading and applying wallpaper"
   WALLPAPER_URL="https://raw.githubusercontent.com/felipy2k/Ubuntu-Y2K/main/Y2K_Wallpaper.jpeg"
   WALLPAPER_PATH="$HOME/Pictures/Y2K_Wallpaper.jpeg"
-  if mkdir -p "$HOME/Pictures" && wallpaper_tmp=$(mktemp "$HOME/Pictures/.y2k-wallpaper.XXXXXX"); then
-    if curl --proto '=https' --proto-redir '=https' -fL --retry 2 \
-        --connect-timeout 15 --max-time 180 "$WALLPAPER_URL" -o "$wallpaper_tmp" &&
-        [[ -s "$wallpaper_tmp" ]] && mv -f -- "$wallpaper_tmp" "$WALLPAPER_PATH"; then
-      if gsettings set org.gnome.desktop.background picture-uri "file://$WALLPAPER_PATH" &&
-         gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_PATH" &&
-         gsettings set org.gnome.desktop.background picture-options zoom; then
-        ok "Wallpaper applied."
+  mkdir -p "$HOME/Pictures"
+  if curl -fsSL --max-time 60 "$WALLPAPER_URL" -o "$WALLPAPER_PATH"; then
+    try gsettings set org.gnome.desktop.background picture-uri      "file://$WALLPAPER_PATH"
+    try gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_PATH"
+    try gsettings set org.gnome.desktop.background picture-options  'zoom'
+    ok "Wallpaper applied."
+  else
+    warning "Failed to download wallpaper. Check your connection."
+  fi
+
+  # ── Prompt — Yaru orange for user@host ──
+  # \[\e[38;2;233;84;32m\] = #E95420 (Yaru orange) in 24-bit colour
+  step "Setting Yaru orange prompt in .bashrc"
+  # Guard uses '# Ubuntu-Y2K' which IS literally written to .bashrc — the old
+  # 'YARU_PS1' guard was broken because the heredoc expands the variable.
+  if ! grep -q '# Ubuntu-Y2K' "$HOME/.bashrc" 2>/dev/null; then
+    cat >> "$HOME/.bashrc" <<'EOF'
+
+# Ubuntu-Y2K — Yaru orange prompt (#E95420)
+PS1='\[\e[38;2;233;84;32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
+EOF
+    ok "Prompt set. Restart the terminal or run: source ~/.bashrc"
+  else
+    ok "Yaru prompt already set in .bashrc."
+  fi
+
+  # ── Cedilla fix for pt-BR (US-International keyboard) ──
+  # Makes ' + c produce 'ç' instead of 'ć' in GTK/Qt apps. Applied system-wide
+  # via /etc/environment so it survives reboots and applies to all users.
+  step "Configuring cedilla for pt-BR keyboards"
+  if ! grep -q '^GTK_IM_MODULE=cedilla' /etc/environment 2>/dev/null; then
+    echo 'GTK_IM_MODULE=cedilla' | sudo tee -a /etc/environment > /dev/null
+  fi
+  if ! grep -q '^QT_IM_MODULE=cedilla' /etc/environment 2>/dev/null; then
+    echo 'QT_IM_MODULE=cedilla' | sudo tee -a /etc/environment > /dev/null
+  fi
+  ok "Cedilla configured (takes effect after logout/reboot)."
+
+  ok "Settings applied."
+}
+
+# Print the packages from "$@" that are NOT installed (one per line).
+missing_pkgs() {
+  local p
+  for p in "$@"; do
+    is_installed "$p" || echo "$p"
+  done
+}
+
+# ─────────────────────────────────────────────
+# FINAL VERIFICATION
+# ─────────────────────────────────────────────
+verify_final() {
+  info "[VERIFICATION] Checking final system state"
+
+  echo
+  echo -e "${BOLD}── Packages that should have been REMOVED ──${NC}"
+  local still=() p
+  for p in "${BLOAT_CHECK[@]}"; do is_installed "$p" && still+=("$p"); done
+  if dpkg-query -W -f='${Package}\n' 'libreoffice*' 'thunderbird*' 'transmission-*' 2>/dev/null | grep -q .; then
+    still+=("libreoffice/thunderbird/transmission packages")
+  fi
+  if ((${#still[@]})); then warning "Still present: ${still[*]}"; else ok "No unwanted packages found."; fi
+
+  echo
+  echo -e "${BOLD}── Apps that should be installed ──${NC}"
+  local missing
+  missing=$(missing_pkgs "${APT_EXPECTED[@]}")
+  if [[ -z "$missing" ]]; then ok "All ${#APT_EXPECTED[@]} expected packages installed."
+  else warning "Missing: $(tr '\n' ' ' <<<"$missing")"; fi
+
+  echo
+  echo -e "${BOLD}── Default applications ──${NC}"
+  BROWSER=$(xdg-settings get default-web-browser 2>/dev/null || echo "not set")
+  echo "  Default browser : $BROWSER"
+  VIDEO_DEFAULT=$(xdg-mime query default video/mp4 2>/dev/null || echo "not set")
+  echo "  Default video   : $VIDEO_DEFAULT"
+  AUDIO_DEFAULT=$(xdg-mime query default audio/mpeg 2>/dev/null || echo "not set")
+  echo "  Default audio   : $AUDIO_DEFAULT"
+  BUTTONS=$(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null || echo "not set")
+  echo "  Title bar btns  : $BUTTONS"
+  if [[ "$BROWSER" == *"google-chrome"* ]]; then ok "Chrome is default browser."; else warning "Chrome is NOT the default browser."; fi
+  if [[ "$VIDEO_DEFAULT" == *"vlc"* ]];     then ok "VLC is default video player."; else warning "VLC is NOT the default video player."; fi
+  if [[ "$AUDIO_DEFAULT" == *"vlc"* ]];     then ok "VLC is default audio player."; else warning "VLC is NOT the default audio player."; fi
+  if [[ "$BUTTONS" == *"minimize,maximize"* ]]; then ok "Minimize/Maximize buttons active."; else warning "Minimize/Maximize buttons not set."; fi
+
+  echo
+  echo -e "${BOLD}── Flatpaks ──${NC}"
+  local fp_missing=() installed_fp
+  installed_fp=$(flatpak list --app --columns=application 2>/dev/null)
+  for p in "${FLATPAK_IDS[@]}"; do grep -qx "$p" <<<"$installed_fp" || fp_missing+=("$p"); done
+  if ((${#fp_missing[@]})); then warning "Missing Flatpaks: ${fp_missing[*]}"
+  else ok "All ${#FLATPAK_IDS[@]} Flatpaks installed."; fi
+
+  echo
+  echo -e "${BOLD}── PXPlay (AppImage) ──${NC}"
+  if [[ -x "$HOME/Applications/PXPlay.AppImage" ]]; then
+    ok "PXPlay installed in ~/Applications."
+  else
+    warning "PXPlay not installed."
+  fi
+
+  echo
+  echo -e "${BOLD}── NVIDIA GPU ──${NC}"
+  if lspci -d ::0300 -d ::0302 -d ::0380 2>/dev/null | grep -qi nvidia; then
+    if dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -qE '^nvidia-driver-[0-9]+$|^nvidia-dkms-[0-9]+$'; then
+      ok "NVIDIA driver installed."
+      nvidia-smi 2>/dev/null | head -4 || warning "nvidia-smi not available (reboot to load the module)."
+      if command -v nvcc &>/dev/null; then
+        ok "Full CUDA Toolkit present: $(nvcc --version | grep release)"
       else
-        warning "Wallpaper downloaded, but desktop settings could not be applied."
+        echo "  ℹ CUDA Toolkit (nvcc) not installed — driver-only CUDA support active."
       fi
     else
-      rm -f -- "$wallpaper_tmp"
-      warning "Wallpaper download failed; previous image preserved."
+      warning "NVIDIA GPU detected but driver NOT installed."
+      echo "  Install via: Software & Updates → Additional Drivers, or:"
+      echo "    sudo ubuntu-drivers install"
     fi
   else
-    warning "Cannot create the wallpaper download file."
+    ok "No NVIDIA GPU (no driver needed)."
   fi
 
-  if [[ "$WARN_COUNT" -eq "$warnings_before" ]]; then
-    ok "Settings applied."
+  echo
+  echo -e "${BOLD}── GNOME Extensions ──${NC}"
+  if command -v gnome-extensions &>/dev/null; then
+    gnome-extensions list --enabled 2>/dev/null || true
   else
-    warning "Some settings could not be applied; review the messages above."
-    return 1
+    warning "gnome-extensions not available."
   fi
 }
-apt_install() { sudo apt-get -o DPkg::Lock::Timeout=120 --no-remove install "$@"; }
-installed() { [[ $(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) == 'install ok installed' ]]; }
-refresh() { sudo apt-get -o APT::Update::Error-Mode=any update; }
-update_system() { refresh && sudo apt-get -o DPkg::Lock::Timeout=120 upgrade; }
-apps() {
-  if [[ ${1:-} != --indexes-current ]]; then
-    refresh || return 1
-  fi
-  apt_install software-properties-common curl || return 1
-  sudo add-apt-repository -y universe && sudo add-apt-repository -y multiverse && refresh || return 1
-  local p
 
-  for p in "${packages[@]}"; do
-    installed "$p" || try apt_install -y "$p"
-  done
-  if GPU_DEVICES=$(gpu_devices); then
-    if gpu_vendor_present 1002; then try apt_install mesa-va-drivers; fi
-    if gpu_vendor_present 8086; then try apt_install intel-media-va-driver; fi
-  fi
-}
-flatpaks() {
-  command -v flatpak >/dev/null || apt_install flatpak || return 1
-  flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo || return 1
-  local app
-  for app in "${FLATPAK_IDS[@]}" com.usebottles.bottles org.gnome.Connections; do
-    flatpak info --system "$app" >/dev/null 2>&1 || flatpak info --user "$app" >/dev/null 2>&1 || try flatpak install --user -y flathub "$app"
-  done
-  user_apps
-}
-cleanup_apps() {
-  local -a targets=()
-  local p
-  if installed vlc; then
-    for p in rhythmbox totem gnome-music; do installed "$p" && targets+=("$p"); done
-  fi
-  if installed softmaker-freeoffice-2024; then
-    for p in libreoffice-writer libreoffice-calc libreoffice-impress; do installed "$p" && targets+=("$p"); done
-  fi
-  if (( ${#targets[@]} )); then sudo apt-get remove "${targets[@]}"; fi
-}
-desktop() {
-  has_gui_session || { note "Abra pelo terminal do GNOME."; return 1; }
-  local warnings_before=$WARN_COUNT settings_status=0
-  apply_settings || settings_status=$?
-  try gsettings set org.gnome.shell.extensions.dash-to-dock dock-position BOTTOM
-  try gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false
-  # DING draws desktop icons, including mounted volumes and personal files.
-  # Disabling it leaves the files accessible through Nautilus.
-  local extensions
-  extensions=$(gnome-extensions list) || return 1
-  if grep -Fxq 'ding@rastersoft.com' <<< "$extensions"; then
-    try gnome-extensions disable ding@rastersoft.com
-  fi
-  if grep -Fxq 'ubuntu-dock@ubuntu.com' <<< "$extensions"; then
-    try gnome-extensions enable ubuntu-dock@ubuntu.com
-  fi
-  (( settings_status == 0 && WARN_COUNT == warnings_before ))
-}
-vendor_deb() (
-  local package="$1" url="$2" work file
-  installed "$package" && return 0
-  work=$(mktemp -d) || return 1
-  trap 'rm -rf -- "$work"' EXIT
-  file="$work/package.deb"
-  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" &&
-    [[ $(dpkg-deb -f "$file" Package) == "$package" ]] &&
-    [[ $(dpkg-deb -f "$file" Architecture) == "$(dpkg --print-architecture)" || $(dpkg-deb -f "$file" Architecture) == all ]] &&
-    apt_install -y "$file" && installed "$package"
-)
-vendor_script() (
-  local package="$1" url="$2" file
-  shift 2
-  installed "$package" && return 0
-  file=$(mktemp) || return 1
-  trap 'rm -f -- "$file"' EXIT
-  curl --proto '=https' --proto-redir '=https' -fL --retry 2 "$url" -o "$file" || return 1
-  step "Installing $package"
-  # Let interactive vendor installers and their APT children use the original terminal.
-  if [[ -t 0 && -t ${original_stdout:-1} && -t ${original_stderr:-2} ]]; then
-    sudo bash "$file" "$@" >&"${original_stdout:-1}" 2>&"${original_stderr:-2}" || return $?
-  else
-    sudo bash "$file" "$@" || return $?
-  fi
-  installed "$package"
-)
-release_deb() {
-  local package="$1" repo="$2" arch url
-  installed "$package" && return 0
-  arch=$(dpkg --print-architecture) || return 1
-  url=$(curl -fsSL --retry 2 "https://api.github.com/repos/$repo/releases/latest" |
-    python3 -c 'import json,sys
-arch=sys.argv[1]
-aliases={"amd64":("amd64","x86_64"),"arm64":("arm64","aarch64")}.get(arch,(arch,))
-all_assets=json.load(sys.stdin)["assets"]
-assets=[a for a in all_assets if a["name"].lower().endswith(".deb") and any(t in a["name"].lower() for t in aliases) and "debug" not in a["name"].lower()]
-if not assets and sys.argv[2]=="moonfin":
-    assets=[a for a in all_assets if a["name"].startswith("Moonfin_Linux_v") and a["name"].endswith(".deb")]
-if len(assets)!=1: sys.exit("No unique DEB for "+arch)
-print(assets[0]["browser_download_url"])' "$arch" "$package") || return 1
-  vendor_deb "$package" "$url"
-}
-user_apps() {
-  local dest="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  mkdir -p "$dest" || return 1
-  cat > "$dest/ubuntu-y2k-drive.desktop" <<'ENTRY'
-[Desktop Entry]
-Type=Application
-Name=Google Drive
-Icon=web-browser
-Exec=xdg-open https://drive.google.com/
-Categories=Network;
-ENTRY
-  if ! [[ -d "$HOME/.var/app/org.gimp.GIMP/config/GIMP" ]]; then
-    note "PhotoGIMP: abra e feche o GIMP uma vez e repita a opção 5 para aplicar o perfil."
-    return 0
-  fi
-  local answer
-  read -rp 'Aplicar o perfil PhotoGIMP ao GIMP atual? [s/N] ' answer || return 1
-  if [[ ${answer,,} == s ]]; then
-    ( work=$(mktemp -d) || exit 1
-      trap 'rm -rf -- "$work"' EXIT
-      git clone --depth 1 https://github.com/Diolinux/PhotoGIMP.git "$work/profile" &&
-        cd "$work/profile" && bash install.sh )
-  fi
-}
-vendor_debs() {
-  local arch
-  arch=$(dpkg --print-architecture) || return 1
-  try vendor_deb google-chrome-stable "https://dl.google.com/linux/direct/google-chrome-stable_current_${arch}.deb"
-  try vendor_deb chatgpt "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${arch}.deb"
-  try release_deb openlogi AprilNEA/OpenLogi
-  try release_deb balena-etcher balena-io/etcher
-  try vendor_script softmaker-freeoffice-2024 https://softmaker.net/down/install-softmaker-freeoffice-2024.sh
-  try vendor_script nordvpn-gui https://downloads.nordcdn.com/apps/linux/install.sh -p nordvpn-gui
-  if installed nordvpn; then try sudo usermod -aG nordvpn "$(id -un)"; fi
-  try release_deb moonfin Moonfin-Client/Moonfin-Core
-  try release_deb distroav DistroAV/DistroAV
-}
-packages=(
-    cpu-x
-    lact
-    software-properties-common
-    git
-    wget
-    curl
-    flatpak
-    fastfetch
-    pipx
-    papirus-icon-theme
-    firefox
-    torbrowser-launcher
-    vlc
-    audacity
-    darktable
-    handbrake
-    easyeffects
-    obs-studio
-    inkscape
-    blender
-    steam-installer
-    gnome-tweaks
-    baobab
-    nautilus
-    deja-dup
-    gnome-boxes
-    gnome-calculator
-    gnome-calendar
-    gnome-characters
-    apport-gtk
-    gnome-system-monitor
-    gnome-contacts
-    simple-scan
-    gnome-disk-utility
-    gnome-text-editor
-    gnome-font-viewer
-    gnome-color-manager
-    gnome-software
-    gnome-clocks
-    gnome-logs
-    evince
-    loupe
-    file-roller
-    drawing
-    papers
-    libnautilus-extension-papers
-    dialect
-    gnome-sushi
-    timeshift
-    dreamchess
-    lm-sensors
-    deskflow
-    qbittorrent
-    remmina
-    remmina-plugin-rdp
-    remmina-plugin-vnc
-    calf-plugins
-    rygel
-    malcontent-control
-    gnome-control-center
-    ptyxis
-    ffmpeg
-    gstreamer1.0-plugins-good
-    gstreamer1.0-plugins-bad
-    gstreamer1.0-plugins-ugly
-    gstreamer1.0-libav
-    gnome-software-plugin-flatpak
-    gnome-shell-extension-ubuntu-dock
-    gnome-shell-extension-appindicator
-  )
-working_nvidia_gpu() {
-  local devices
-  devices=$(LC_ALL=C nvidia-smi -L 2>/dev/null) && [[ "$devices" =~ (^|$'\n')GPU[[:space:]][0-9]+: ]]
-}
-cuda_toolkit() {
-  if ! working_nvidia_gpu; then
-    warning "CUDA requires a working NVIDIA driver."
-    return 1
-  fi
-  local plan
-  plan=$(LC_ALL=C apt-get -s --no-install-recommends --no-remove install nvidia-cuda-toolkit) || return 1
-  if grep -Eq '^Inst (cuda-drivers|nvidia-(driver|open|utils|compute-utils|firmware|dkms|kernel|headless)|linux-(modules|objects|signatures)-nvidia|libnvidia-|xserver-xorg-video-nvidia)' <<< "$plan"; then
-    warning "APT requested driver changes. CUDA installation skipped."
-    return 1
-  fi
-  apt_install --no-install-recommends nvidia-cuda-toolkit && nvcc --version
-}
-verify_final() {
-  local item missing=0
-  for item in "${packages[@]}" google-chrome-stable chatgpt openlogi balena-etcher softmaker-freeoffice-2024 nordvpn-gui moonfin distroav; do
-    installed "$item" || { printf 'Missing package: %s\n' "$item"; missing=1; }
-  done
-  for item in "${FLATPAK_IDS[@]}" com.usebottles.bottles org.gnome.Connections; do
-    flatpak info --user "$item" >/dev/null 2>&1 || flatpak info --system "$item" >/dev/null 2>&1 || { echo "Missing Flatpak: $item"; missing=1; }
-  done
-  for item in "${EXTENSIONS[@]}"; do
-    extension_installed "$item" || { echo "Missing extension: $item"; missing=1; }
-  done
-  (( missing == 0 )) && ok "Package and extension inventory complete."
-}
+# ─────────────────────────────────────────────
+# RUN EVERYTHING
+# Correct order: install everything → remove bloat
+# ─────────────────────────────────────────────
 run_all() {
-  update_system && apps --indexes-current || return 1
-  try vendor_debs
-  try flatpaks
-  local answer
-  if working_nvidia_gpu && read -rp 'Install optional CUDA Toolkit? [y/N] ' answer && [[ ${answer,,} == y ]]; then
-    try cuda_toolkit
+  echo
+  echo -e "${YELLOW}This will run all steps in the correct order.${NC}"
+  echo -e "${CYAN}Order: repos → update → APT pkgs → FreeOffice → Flatpaks → CUDA → Extensions → Remove bloat → Settings${NC}"
+  echo
+
+  # Disk space check — full install needs roughly 15+ GB free
+  AVAIL_GB=$(df -BG --output=avail / 2>/dev/null | tail -1 | tr -dc '0-9')
+  if [[ -n "$AVAIL_GB" ]]; then
+    echo -e "${BOLD}Free space on /: ${AVAIL_GB} GB${NC}"
+    if [[ "$AVAIL_GB" -lt 15 ]]; then
+      warning "Less than 15 GB free — full install may run out of space (Steam + Blender + CUDA can easily exceed this)."
+      read -rp "Continue anyway? [y/N]: " DISK_CONFIRM
+      [[ "${DISK_CONFIRM,,}" != "y" ]] && { warning "Cancelled."; return; }
+    fi
   fi
-  try install_gnome_extensions
-  try cleanup_apps
-  try desktop
+
+  read -rp "Confirm? [y/N]: " CONFIRM
+  [[ "${CONFIRM,,}" != "y" ]] && { warning "Cancelled."; return; }
+
+  # Reset warning counter for clean final summary
+  WARN_COUNT=0
+
+  add_repos
+  update_system
+  install_apt_packages  # Installs everything (including codecs)
+  install_freeoffice    # FreeOffice before removing LibreOffice
+  install_flatpaks
+  install_cuda          # CUDA Toolkit only — driver is user's responsibility
+  install_gnome_extensions
+  remove_bloat          # Removes LibreOffice and bloat AFTER installing everything
+  apply_settings        # Visual settings + default apps
   verify_final
+
+  echo
+  echo -e "${BOLD}════════════════════════════════════════${NC}"
+  echo -e "${BOLD}   SETUP SUMMARY${NC}"
+  echo -e "${BOLD}════════════════════════════════════════${NC}"
+  if [[ "$WARN_COUNT" -eq 0 ]]; then
+    ok "Setup complete with no warnings!"
+  else
+    warning "Setup complete with $WARN_COUNT warning(s) — review the log above."
+  fi
+  echo "  Full log saved to: $LOG_FILE"
+  echo -e "${YELLOW}⚠ Reboot the system to activate all drivers and settings.${NC}"
 }
+
+# ─────────────────────────────────────────────
+# MAIN LOOP
+# ─────────────────────────────────────────────
 while true; do
-  cat <<'MENU'
-📁 Menu — Ubuntu Y2K r13
-Option  Action
-[1]     ✅ Run EVERYTHING (recommended)
-[2]     🔄 Update system only
-[3]     🗑️ Remove bloatware only
-[4]     📦 Install APT packages only
-[5]     📦 Install Flatpaks only
-[6]     🎮 Install CUDA Toolkit only (driver must already exist)
-[7]     🧩 Install GNOME extensions only
-[8]     🎨 Apply visual settings only
-[9]     🔍 Final verification
-[r]     🔁 Reboot
-MENU
-  read -rp 'Option (0 or Enter to exit): ' choice || break
-  case "${choice,,}" in
-    ''|0) break ;;
-    [1-9]|r) start_log || exit 1 ;;
-    *) echo 'Invalid option.'; continue ;;
-  esac
-  option_warnings=$WARN_COUNT
-  case "${choice,,}" in
+  show_menu
+
+  case "$CHOICE" in
     1) run_all ;;
-    2) update_system ;;
-    3) cleanup_apps ;;
-    4) apps && vendor_debs ;;
-    5) flatpaks ;;
-    6) cuda_toolkit ;;
+    2) add_repos; update_system ;;
+    3) remove_bloat ;;
+    4) add_repos; install_apt_packages; install_freeoffice ;;
+    5) install_flatpaks ;;
+    6) install_cuda ;;
     7) install_gnome_extensions ;;
-    8) desktop ;;
+    8) apply_settings ;;
     9) verify_final ;;
-    r) read -rp 'Reboot now? [y/N] ' answer && { [[ ${answer,,} != y ]] || sudo reboot; } ;;
-    *) echo 'Invalid option.' ;;
-  esac && (( WARN_COUNT == option_warnings )) || warning "Option incomplete. See $LOG_FILE"
+    0) echo "Exiting."; exit 0 ;;
+    r|R) echo "Rebooting..."; sudo reboot ;;
+    *) warning "Invalid option." ;;
+  esac
+
+  echo
+  read -rp "Press ENTER to return to the menu..." _
 done
