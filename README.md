@@ -30,9 +30,9 @@ Automates repositories, codecs, packages, Flatpaks, GNOME extensions, default ap
 | 💿 balenaEtcher + LACT + OpenLogi (GitHub .deb) | ~420 MB | Etcher is Electron-based (~380 MB) |
 | 🖼️ Papirus icon theme | ~195 MB | Large — hundreds of icon variants |
 | 📄 FreeOffice 2024 | ~700 MB | |
-| 🎮 Steam (`steam-installer` + i386 libraries) | ~300 MB | 32-bit libraries Steam requires; the client bootstraps on first launch |
+| 🎮 Steam (Valve's official `.deb` + i386 libraries) | ~300 MB | Bootstrapper — the client downloads on first launch |
 | 🎮 Steam runtime (downloaded on first launch) | ~1.5 GB | Downloaded by Steam itself, not by APT |
-| 📦 Flatpaks (26 apps + GNOME/KDE runtimes) | ~3.6 GB | Largest single component of the install |
+| 📦 Flatpaks (24 apps + GNOME/KDE runtimes) | ~3.6 GB | Largest single component of the install |
 | 🟢 NVIDIA driver (`nvidia-driver-*` + DKMS) | ~250 MB | Only if NVIDIA GPU present |
 | 🔷 CUDA Toolkit — `nvcc`, cuBLAS, headers | ~4.0 GB | **Optional** — prompted during install |
 
@@ -97,10 +97,10 @@ bash ubuntu-y2k.sh
 | 🤖 AI | Claude Desktop (.deb, official Anthropic apt repo — Linux beta, includes Cowork), ChatGPT (.deb, official OpenAI — Linux preview) |
 | 🎬 Multimedia | VLC, Audacity, Darktable, HandBrake, EasyEffects + Calf/LSP/ZAM/MDA plugins, OBS Studio |
 | 🎨 Graphics / 3D | GIMP, Inkscape, Blender |
-| 🎮 Gaming | Steam |
+| 🎮 Gaming | Steam (Valve's official .deb) |
 | 🖥️ GNOME Apps | Tweaks, Boxes, Backups, Calculator, Calendar, Snapshot, Connections, Contacts, Simple Scan, Disk Utility, Text Editor, Font Viewer, Software, Clocks, Logs, Evince, Loupe |
 | 🔧 Utilities | Timeshift, Dreamchess, lm-sensors, Deskflow, Drawing, File Roller, 7-Zip, CPU-X, Dialect, Papers, qBittorrent, Remmina |
-| 📥 GitHub releases (.deb) | balenaEtcher, LACT (GPU control), OpenLogi (Logitech config) |
+| 📥 GitHub releases (.deb) | balenaEtcher, LACT (GPU control), OpenLogi (Logitech config), Moonfin (Jellyfin client) |
 | 🎮 GitHub release (AppImage) | PXPlay — PS4/PS5 Remote Play (license required; installed to `~/Applications` with a menu entry) |
 | 🔒 VPN | NordVPN (official installer) |
 | 📄 Office | FreeOffice 2024 (replaces LibreOffice) |
@@ -124,7 +124,7 @@ bash ubuntu-y2k.sh
 | 🎬 Multimedia | Shotcut, Video Trimmer, Camera Controls, Converseen |
 | 🚀 Productivity | FreeCAD, Upscayl, Exhibit, Bottles |
 | 💬 Communication | Telegram |
-| 🎶 Entertainment | Jellyfin Desktop, chiaki-ng (PS4/PS5 Remote Play), Playlifin, Blanket, Shortwave, Podcasts, Color Picker, Sticky Notes, Alpaca |
+| 🎶 Entertainment | Playlifin, Blanket, Shortwave, Podcasts, Color Picker, Sticky Notes, Alpaca |
 
 ---
 
