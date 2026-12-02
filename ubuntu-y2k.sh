@@ -258,6 +258,7 @@ FLATPAK_IDS=(
   org.telegram.desktop                    # Telegram
 
   # Entertainment / Sound / Other
+  io.moonfin.moonfin                      # Moonfin (Jellyfin client — verified, Moonfin Team)
   net.krafting.Playlifin                  # Playlifin
   com.rafaelmardojai.Blanket              # Ambient sounds
   de.haeckerfelix.Shortwave               # Internet radio
@@ -582,9 +583,6 @@ install_apt_packages() {
 
   step "PXPlay — PlayStation Remote Play (AppImage, license required)"
   install_pxplay
-
-  step "Moonfin — Jellyfin client (official .deb from GitHub)"
-  install_github_deb Moonfin-Client/Moonfin-Core moonfin 'Moonfin_Linux_v[0-9.]+\.deb'
 
   step "OpenLogi — Logitech HID++ config (official .deb from GitHub)"
   install_github_deb AprilNEA/OpenLogi openlogi 'openlogi-v[0-9.]+-linux-amd64\.deb'
