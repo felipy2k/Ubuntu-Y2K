@@ -103,7 +103,8 @@ github_latest_asset() {
   [[ "$url" == */releases/tag/* ]] || return 1
   tag="${url##*/tag/}"
   curl -fsSL --max-time 30 "https://github.com/$repo/releases/expanded_assets/$tag" 2>/dev/null \
-    | grep -oE "/$repo/releases/download/[^\"]+" | grep -E "/${pattern}\$" | head -1 | grep .
+    | grep -oE "/$repo/releases/download/[^\"]+" | grep -E "/${pattern}\$" \
+    | sort -uV | tail -n1 | grep .
 }
 
 # Install the .deb asset of a GitHub project's latest release.
@@ -574,9 +575,23 @@ install_apt_packages() {
   step "balenaEtcher (official .deb from GitHub)"
   install_github_deb balena-io/etcher balena-etcher 'balena-etcher_[0-9.]+_amd64\.deb'
 
-  step "LACT — GPU control (official .deb for Ubuntu ${UBUNTU_VER})"
-  install_github_deb ilya-zlobintsev/LACT lact \
-    "lact-[0-9.]+-[0-9]+\.amd64\.ubuntu-${UBUNTU_VER//./}\.deb"
+  step "LACT — GPU control (official .deb)"
+  # LACT publishes one .deb per Ubuntu release (…ubuntu-2604.deb). Prefer the
+  # build for this release; on a release it doesn't build for yet (e.g. 26.10
+  # or an interim), fall back to its newest Ubuntu build.
+  local lact_asset
+  if is_installed lact; then
+    ok "lact already installed (skipping)."
+  elif lact_asset=$(github_latest_asset ilya-zlobintsev/LACT \
+         "lact-[0-9.]+-[0-9]+\.amd64\.ubuntu-${UBUNTU_VER//./}\.deb") \
+    || lact_asset=$(github_latest_asset ilya-zlobintsev/LACT \
+         'lact-[0-9.]+-[0-9]+\.amd64\.ubuntu-[0-9]{4}\.deb'); then
+    [[ "$lact_asset" == *"ubuntu-${UBUNTU_VER//./}.deb" ]] \
+      || note "No LACT build for Ubuntu ${UBUNTU_VER} yet — using $(basename "$lact_asset")."
+    install_url_deb lact "https://github.com$lact_asset"
+  else
+    warning "Couldn't find a LACT .deb on github.com/ilya-zlobintsev/LACT — skipping."
+  fi
   if is_installed lact; then
     try sudo systemctl enable --now lactd
   fi
